@@ -1,0 +1,130 @@
+/**
+ * Slice: create_contract_rider — gera um novo aditivo em contrato de Horas ou Horas cumulativas.
+ *
+ * Endpoint: POST /contracts/{contract_id}/riders (via api.createContractRider) → 201.
+ * O que nao for enviado e copiado do ultimo aditivo. Tipos:
+ *   - during_contract: mesmo numero, versao seguinte; exige `start_date` (vale o mes).
+ *   - end_of_cycle: proximo numero, a partir do dia seguinte ao fim do ultimo
+ *     aditivo (so quando o ciclo de reajuste difere da vigencia, antes do vencimento).
+ *   - due_date_new: proximo numero, a partir do dia seguinte ao vencimento;
+ *     `contract_duration` (so aqui) troca a vigencia: null = indeterminada,
+ *     ausente = mantem.
+ * Reajuste: enviar os valores ja reajustados.
+ * Horas cumulativas: `accumulation_cycle` aceito nos tres tipos (unica rota que muda o ciclo).
+ */
+
+const { textResponse } = require('../_shared/response');
+const { withValidationResponse } = require('../_shared/errors');
+const { requirePositiveIdField, isObjectPayload } = require('../_shared/contractShared');
+const { runContractRequest, bodyOrThrow } = require('../_shared/contractWriteErrors');
+const { pickFields, CONTRACT_RIDER_RULES, PERIODS } = require('./contractBody');
+const { formatRiderDetail, riderLabel } = require('./riderFormat');
+
+const RIDER_TYPES = ['during_contract', 'end_of_cycle', 'due_date_new'];
+
+const NEW_RIDER_RULES = {
+  duration: CONTRACT_RIDER_RULES.duration,
+  period: CONTRACT_RIDER_RULES.period,
+  closing_period: CONTRACT_RIDER_RULES.closing_period,
+  due_day: CONTRACT_RIDER_RULES.due_day,
+  value: CONTRACT_RIDER_RULES.value,
+  discount_value: CONTRACT_RIDER_RULES.discount_value,
+  qtd_hours: CONTRACT_RIDER_RULES.qtd_hours,
+  surplus_hour_value: CONTRACT_RIDER_RULES.surplus_hour_value,
+  accumulation_cycle: CONTRACT_RIDER_RULES.accumulation_cycle,
+  description: CONTRACT_RIDER_RULES.description
+};
+
+const RIDER_422 = [
+  {
+    key: 'start_date', fragment: 'greater than last rider date',
+    message: '`start_date` precisa ser posterior ao início do último aditivo (veja list_contract_riders).'
+  },
+  {
+    key: 'rider_type', fragment: 'not available for this contract',
+    message: 'Este tipo de aditivo não está disponível para o contrato agora. `end_of_cycle` só vale quando o ciclo de reajuste é diferente da vigência e antes do vencimento; `due_date_new` só a partir do vencimento. Confira as datas em get_contract / list_contract_riders.'
+  },
+  {
+    key: 'duration', fragment: 'readjustment cycle',
+    message: 'O ciclo de reajuste (`duration`) precisa ser menor que a vigência do contrato e dividi-la.'
+  }
+];
+
+const PERIOD_TEXT = `em meses (${PERIODS.join(', ')})`;
+
+const schema = {
+  name: 'create_contract_rider',
+  description: 'Gerar um novo aditivo (adendo) em um contrato de Horas ou Horas cumulativas. O que não for informado é copiado do último aditivo. Em Horas cumulativas, accumulation_cycle (ciclo de acúmulo de horas) é aceito nos três tipos e é o único jeito de mudar o ciclo. rider_type: "during_contract" = durante a vigência, mesmo número com versão nova (ex.: 1.0 → 1.1), exige start_date (vale o mês; o dia vem do último aditivo); "end_of_cycle" = no fim do ciclo de reajuste, próximo número (ex.: 1.x → 2.0), a partir do dia seguinte ao fim do último aditivo — só quando o ciclo de reajuste é diferente da vigência e antes do vencimento; "due_date_new" = no vencimento do contrato, próximo número, a partir do dia seguinte ao vencimento — aceita contract_duration para a nova vigência (null = indeterminada; omitido = mantém). Para reajuste, envie os valores já reajustados (list_contract_readjustments mostra os pendentes). Contrato cancelado, inativo ou sem aditivo é recusado; contrato vencido só aceita aditivo com reajuste pendente. Outras modalidades ainda não são atendidas pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      contract_id: { type: 'number', description: 'ID do contrato (list_contracts). Inteiro positivo, obrigatório.' },
+      rider_type: { type: 'string', enum: RIDER_TYPES, description: 'during_contract (versão nova do mesmo aditivo), end_of_cycle (fim do ciclo de reajuste) ou due_date_new (no vencimento). Obrigatório.' },
+      start_date: { type: 'string', description: 'Início (YYYY-MM-DD). Obrigatório e aceito SÓ em during_contract.' },
+      contract_duration: { type: ['number', 'null'], description: 'Nova vigência em meses (1 a 120), SÓ em due_date_new. null = indeterminada; omitido = mantém a vigência atual.' },
+      duration: { type: 'number', description: 'Ciclo de reajuste em meses (1 a 120).' },
+      period: { type: 'number', enum: PERIODS, description: `Ciclo de faturamento ${PERIOD_TEXT}.` },
+      closing_period: { type: 'number', enum: PERIODS, description: `Ciclo de fechamento ${PERIOD_TEXT}.` },
+      due_day: { type: 'number', description: 'Dia de vencimento (1 a 28).' },
+      value: { type: 'number', description: 'Valor mensal (≥ 0).' },
+      discount_value: { type: 'number', description: 'Desconto em valor (≥ 0).' },
+      qtd_hours: { type: 'number', description: 'Horas por ciclo de fechamento (> 0).' },
+      surplus_hour_value: { type: 'number', description: 'Valor da hora excedente (≥ 0).' },
+      accumulation_cycle: { type: 'number', description: 'SÓ Horas cumulativas: ciclo de acúmulo de horas (1 a 120, no máximo o ciclo de reajuste dividido pelo ciclo de fechamento). Aceito nos três rider_type; é o único jeito de mudar o ciclo (update_contract_rider não aceita).' },
+      description: { type: 'string', description: 'Descrição do aditivo (até 5000 caracteres).' }
+    },
+    required: ['contract_id', 'rider_type']
+  }
+};
+
+/** Campos que dependem do tipo: start_date (during_contract) e contract_duration (due_date_new). */
+function typeSpecificFields(args, riderType) {
+  const extra = {};
+  const hasStart = args.start_date !== undefined && args.start_date !== null;
+  if (riderType === 'during_contract') {
+    if (!hasStart) return { error: '`start_date` é obrigatório em `rider_type: "during_contract"` (YYYY-MM-DD; vale o mês).' };
+    const r = pickFields({ start_date: args.start_date }, { start_date: { type: 'date' } });
+    if (r.error) return r;
+    extra.start_date = r.body.start_date;
+  } else if (hasStart) {
+    return { error: '`start_date` só é aceito em `rider_type: "during_contract"` — nos outros tipos a API calcula o início.' };
+  }
+  if (args.contract_duration !== undefined) {
+    if (riderType !== 'due_date_new') return { error: '`contract_duration` só é aceito em `rider_type: "due_date_new"`.' };
+    const r = pickFields({ contract_duration: args.contract_duration }, { contract_duration: { type: 'int', min: 1, max: 120, nullable: true } });
+    if (r.error) return r;
+    extra.contract_duration = r.body.contract_duration;
+  }
+  return { body: extra };
+}
+
+function buildRiderBody(args) {
+  if (!RIDER_TYPES.includes(args.rider_type)) {
+    return { error: `\`rider_type\` inválido: use ${RIDER_TYPES.join(', ')} (recebido ${JSON.stringify(args.rider_type ?? null)}).` };
+  }
+  const specific = typeSpecificFields(args, args.rider_type);
+  if (specific.error) return specific;
+  const rest = pickFields(args, NEW_RIDER_RULES);
+  if (rest.error) return rest;
+  return { body: { rider_type: args.rider_type, ...specific.body, ...rest.body } };
+}
+
+async function execute(args, ctx) {
+  const contractId = requirePositiveIdField(args, 'contract_id');
+  const body = bodyOrThrow(buildRiderBody(args), 'Veja na descrição da tool o que cada rider_type aceita.');
+  return runContractRequest(() => ctx.api.createContractRider(contractId, body), {
+    title: `Erro ao criar aditivo no contrato #${contractId}`,
+    contractId, specific: RIDER_422,
+    onSuccess: (response) => {
+      const rider = isObjectPayload(response.data) ? response.data : {};
+      const heading = `✅ Aditivo ${riderLabel(rider)} (#${rider.id ?? '—'}) criado no contrato #${contractId}`;
+      return textResponse(formatRiderDetail(rider, { verbosity: ctx.verbosity, heading }));
+    }
+  });
+}
+
+module.exports = {
+  name: schema.name, schema,
+  execute: withValidationResponse('Erro ao criar aditivo', execute),
+  RIDER_TYPES, buildRiderBody
+};

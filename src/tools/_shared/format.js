@@ -478,7 +478,42 @@ function row(cells) {
   return cells.map(c => escapeCell(c === null || c === undefined ? '—' : c)).join('|');
 }
 
+/**
+ * Listagem SEM paginacao na API (array puro: aditivos, arquivos, ciclos da
+ * previa...). Cabecalho com contagem + itens ate o teto `maxChars`; quando
+ * corta, troca a linha de continuacao (que nao se aplica: nao ha offset) por
+ * `_+N <noun> não exibidos_`. Mostra no minimo 1 item.
+ *
+ * @param {object} params
+ * @param {string} params.title
+ * @param {Array} params.items
+ * @param {function} params.renderItem - (item) => string (termina com '\n')
+ * @param {string} params.emptyMessage
+ * @param {string} [params.noun='itens']
+ * @param {string} [params.tail=''] - texto apos os itens (avisos, rodape)
+ * @param {number} [params.maxChars=RESPONSE_ITEM_BUDGET]
+ * @returns {string}
+ */
+function renderUnpagedList({ title, items, renderItem, emptyMessage, noun = 'itens', tail = '', maxChars = RESPONSE_ITEM_BUDGET }) {
+  if (!items || items.length === 0) return emptyMessage;
+  const head = `**${title} (${items.length})**\n\n`;
+  const parts = items.map(item => renderItem(item));
+  const reserve = 120;
+  const room = maxChars - head.length - tail.length - reserve;
+  let used = 0;
+  let shown = 0;
+  while (shown < parts.length && (shown === 0 || used + parts[shown].length <= room)) {
+    used += parts[shown].length;
+    shown++;
+  }
+  const notice = shown < parts.length
+    ? `\n_+${parts.length - shown} ${noun} não exibidos (resposta limitada a ~${RESPONSE_ITEM_BUDGET / 1000}k caracteres)._\n`
+    : '';
+  return `${head}${parts.slice(0, shown).join('')}${notice}${tail}`;
+}
+
 module.exports = {
+  renderUnpagedList,
   footer, pagination, truncate, renderList, currencyBRL, money, dateTime, dateOnly, durationMin, row,
   appendWithinBudget, renderWithinBudget, continuationLine, cutCountLabel, capResponseText, listVerbosity,
   RESPONSE_ITEM_BUDGET, RESPONSE_HARD_CAP, AUTO_COMPACT_LIMIT, AUTO_COMPACT_NOTICE

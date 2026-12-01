@@ -232,7 +232,11 @@ class HttpClient {
     return new Promise((resolve, reject) => {
       const request = httpModule.request(requestOptions, async (response) => {
         try {
-          const responseData = await this._collectResponseData(response);
+          const rawBuffer = await this._collectResponseData(response, { raw: true });
+          // `responseType: 'buffer'` (ex.: PDF) devolve o Buffer cru em 2xx — decodificar
+          // como UTF-8 corromperia o binario. Erro (>= 400) continua como texto/JSON.
+          const wantsBuffer = processedOptions.responseType === 'buffer' && response.statusCode < 400;
+          const responseData = wantsBuffer ? rawBuffer : rawBuffer.toString('utf8');
 
           const responseObj = {
             statusCode: response.statusCode,
@@ -249,7 +253,7 @@ class HttpClient {
 
           // Tenta parsear JSON se content-type for application/json
           const contentType = response.headers['content-type'] || '';
-          if (contentType.includes('application/json') && responseData) {
+          if (!wantsBuffer && contentType.includes('application/json') && responseData) {
             try {
               responseObj.data = JSON.parse(responseData);
             } catch (parseError) {
@@ -314,7 +318,7 @@ class HttpClient {
   /**
    * Coleta dados da resposta
    */
-  _collectResponseData(response) {
+  _collectResponseData(response, { raw = false } = {}) {
     return new Promise((resolve, reject) => {
       // Acumula os Buffers e decodifica uma vez no fim: `data += chunk` decodificava
       // cada chunk isolado e partia caracteres UTF-8 multibyte na fronteira ("d��vida").
@@ -325,7 +329,8 @@ class HttpClient {
       });
 
       response.on('end', () => {
-        resolve(Buffer.concat(chunks).toString('utf8'));
+        const body = Buffer.concat(chunks);
+        resolve(raw ? body : body.toString('utf8'));
       });
 
       response.on('error', (error) => {

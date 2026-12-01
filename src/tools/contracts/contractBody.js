@@ -1,0 +1,245 @@
+/**
+ * Corpo das escritas de contrato de Horas e Horas cumulativas (spec 2026-11-25-contratos-horas-...).
+ *
+ * - `pickFields(src, rules)`: allow-list + validacao de forma/enum por regra
+ *   declarativa. Chave fora das regras nunca vai no body (a API responde 400
+ *   para parametro nao permitido). Usado por todos os slices de escrita de
+ *   contrato (contrato, aditivo, deslocamento, notificacao, previa, update_contract).
+ * - `buildContractBody(args, { mode })`: corpo de `create_contract` (mode
+ *   'create', com obrigatorios) e `update_contract_full` (mode 'full', nada
+ *   obrigatorio; `rider` pode ser null). Os dois corpos tem o mesmo conjunto de
+ *   campos.
+ *
+ * So forma e enum sao checados aqui. As regras de calendario (periodo divide o
+ * fechamento, ciclo de reajuste divide a vigencia...) NAO sao replicadas: a API
+ * responde 422 e o slice traduz.
+ */
+
+const { ISO_DATE_PATTERN, isRealDate } = require('../_shared/validators');
+
+const PERIODS = [1, 2, 3, 6, 12];
+
+function isBlank(v) {
+  return v === undefined || v === null || v === '';
+}
+
+/** Numero finito (number ou string numerica). null quando invalido. */
+function toNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value.trim()))) return Number(value.trim());
+  return null;
+}
+
+function rangeText(rule) {
+  if (rule.gt !== undefined) return `maior que ${rule.gt}`;
+  if (rule.max !== undefined) return `de ${rule.min} a ${rule.max}`;
+  return `maior ou igual a ${rule.min}`;
+}
+
+function inRange(n, rule) {
+  if (rule.gt !== undefined && n <= rule.gt) return false;
+  if (rule.min !== undefined && n < rule.min) return false;
+  return !(rule.max !== undefined && n > rule.max);
+}
+
+const CHECKERS = {
+  int(value, rule, label) {
+    const n = toNumber(value);
+    if (n === null || !Number.isInteger(n)) return { error: `\`${label}\` deve ser um número inteiro.` };
+    if (!inRange(n, rule)) return { error: `\`${label}\` deve ser ${rangeText(rule)} (recebido ${n}).` };
+    return { value: n };
+  },
+  number(value, rule, label) {
+    const n = toNumber(value);
+    if (n === null) return { error: `\`${label}\` deve ser um número.` };
+    if (!inRange(n, rule)) return { error: `\`${label}\` deve ser ${rangeText(rule)} (recebido ${n}).` };
+    return { value: n };
+  },
+  enum(value, rule, label) {
+    const n = toNumber(value);
+    if (n === null || !rule.values.includes(n)) {
+      return { error: `\`${label}\` aceita só ${rule.values.join(', ')} (recebido ${JSON.stringify(value)}).` };
+    }
+    return { value: n };
+  },
+  bool(value, _rule, label) {
+    if (typeof value !== 'boolean') return { error: `\`${label}\` deve ser true ou false.` };
+    return { value };
+  },
+  string(value, rule, label) {
+    if (typeof value !== 'string') return { error: `\`${label}\` deve ser texto.` };
+    const text = rule.trim ? value.trim() : value;
+    if (rule.nonBlank && text.trim() === '') return { error: `\`${label}\` não pode ser vazio.` };
+    if (rule.maxLength && text.length > rule.maxLength) {
+      return { error: `\`${label}\` tem ${text.length} caracteres; o máximo é ${rule.maxLength}.` };
+    }
+    return { value: text };
+  },
+  date(value, _rule, label) {
+    const m = typeof value === 'string' ? value.trim().match(ISO_DATE_PATTERN) : null;
+    if (!m || !isRealDate(m[1], m[2], m[3])) return { error: `\`${label}\` deve ser uma data válida no formato YYYY-MM-DD (recebido ${JSON.stringify(value)}).` };
+    return { value: value.trim() };
+  }
+};
+
+/**
+ * Valida um valor contra a regra. `null` so passa com `rule.nullable`.
+ * @returns {{value: *}|{error: string}}
+ */
+function checkValue(value, rule, label) {
+  if (value === null) {
+    return rule.nullable ? { value: null } : { error: `\`${label}\` não aceita null.` };
+  }
+  return CHECKERS[rule.type](value, rule, label);
+}
+
+/**
+ * Allow-list + validacao. So as chaves de `rules` presentes (≠ undefined) em
+ * `src` entram no body.
+ *
+ * @param {object} src - argumentos (ou sub-objeto, ex.: `args.rider`)
+ * @param {Object<string, object>} rules - { campo: { type, min, max, gt, values, nullable, maxLength, nonBlank, trim } }
+ * @param {string} [prefix] - prefixo das mensagens (ex.: 'rider.')
+ * @returns {{body: object}|{error: string}}
+ */
+function pickFields(src, rules, prefix = '') {
+  const body = {};
+  const source = src && typeof src === 'object' ? src : {};
+  for (const [field, rule] of Object.entries(rules)) {
+    if (source[field] === undefined) continue;
+    const r = checkValue(source[field], rule, `${prefix}${field}`);
+    if (r.error) return { error: r.error };
+    body[field] = r.value;
+  }
+  return { body };
+}
+
+/** Campos ausentes (undefined/null/'') entre os obrigatorios. */
+function missingFields(src, required, prefix = '') {
+  const source = src && typeof src === 'object' ? src : {};
+  return required.filter(f => isBlank(source[f])).map(f => `\`${prefix}${f}\``);
+}
+
+const MONEY = { type: 'number', min: 0 };
+
+/** Regras dos campos de topo do contrato (POST /contracts e PUT /contracts/{id}/full). */
+const CONTRACT_RULES = {
+  name: { type: 'string', nonBlank: true, trim: true, maxLength: 255 },
+  client_id: { type: 'int', min: 1 },
+  contract_type_id: { type: 'int', min: 1 },
+  contract_duration: { type: 'int', min: 1, max: 120, nullable: true },
+  automatic_renewal: { type: 'bool' },
+  billing_in_batch: { type: 'bool' },
+  automatic_billing: { type: 'bool' },
+  billing_days_before: { type: 'int', min: 0, max: 28, nullable: true },
+  technical_observations: { type: 'string', maxLength: 5000 }
+};
+
+/** Regras do aditivo 1.0 (`rider`) no create/full. */
+const CONTRACT_RIDER_RULES = {
+  start_date: { type: 'date' },
+  duration: { type: 'int', min: 1, max: 120 },
+  period: { type: 'enum', values: PERIODS },
+  closing_period: { type: 'enum', values: PERIODS },
+  billing: { type: 'enum', values: [1] },
+  due_day: { type: 'int', min: 1, max: 28 },
+  value: MONEY,
+  discount_value: MONEY,
+  qtd_hours: { type: 'number', gt: 0 },
+  surplus_hour_value: MONEY,
+  // So Horas cumulativas (obrigatorio la; a API valida o teto: ciclo de reajuste / ciclo de fechamento).
+  accumulation_cycle: { type: 'int', min: 1, max: 120 },
+  description: { type: 'string', maxLength: 5000 }
+};
+
+const CREATE_REQUIRED = ['name', 'client_id', 'contract_type_id'];
+const CREATE_RIDER_REQUIRED = ['start_date', 'period', 'closing_period', 'due_day', 'value', 'qtd_hours', 'surplus_hour_value'];
+
+function buildRider(rawRider, mode) {
+  if (rawRider === null && mode === 'full') return { rider: null };
+  if (rawRider === undefined) return mode === 'create' ? { error: '`rider` é obrigatório (aditivo 1.0 do contrato).' } : {};
+  if (typeof rawRider !== 'object' || Array.isArray(rawRider) || rawRider === null) {
+    return { error: '`rider` deve ser um objeto com os campos do aditivo 1.0.' };
+  }
+  if (mode === 'create') {
+    const missing = missingFields(rawRider, CREATE_RIDER_REQUIRED, 'rider.');
+    if (missing.length > 0) return { error: `Campos obrigatórios do aditivo ausentes: ${missing.join(', ')}.` };
+  }
+  const picked = pickFields(rawRider, CONTRACT_RIDER_RULES, 'rider.');
+  if (picked.error) return picked;
+  return { rider: picked.body };
+}
+
+/**
+ * Corpo de create_contract / update_contract_full.
+ * @param {object} args
+ * @param {{mode: 'create'|'full'}} opts
+ * @returns {{body: object}|{error: string}}
+ */
+function buildContractBody(args, { mode }) {
+  if (mode === 'create') {
+    const missing = missingFields(args, CREATE_REQUIRED);
+    if (missing.length > 0) return { error: `Campos obrigatórios ausentes: ${missing.join(', ')}.` };
+  }
+  const top = pickFields(args, CONTRACT_RULES);
+  if (top.error) return top;
+  const riderResult = buildRider(args.rider, mode);
+  if (riderResult.error) return riderResult;
+  const body = { ...top.body };
+  if (riderResult.rider !== undefined) body.rider = riderResult.rider;
+
+  if (mode === 'create' && isBlank(body.contract_duration) && isBlank(body.rider?.duration)) {
+    return { error: 'Informe `contract_duration` (vigência em meses, 1 a 120) ou, para vigência indeterminada (`contract_duration: null`), `rider.duration` (ciclo de reajuste).' };
+  }
+  if (mode === 'full' && Object.keys(body).length === 0) {
+    return { error: 'Nenhum campo para alterar. Informe ao menos um campo do contrato ou do `rider`.' };
+  }
+  return { body };
+}
+
+const PERIOD_DESCRIPTION = 'em meses: 1 (mensal), 2 (bimestral), 3 (trimestral), 6 (semestral) ou 12 (anual)';
+
+/** Propriedades de schema compartilhadas por create_contract e update_contract_full. */
+function contractBodySchemaProps() {
+  return {
+    name: { type: 'string', description: 'Nome do contrato (até 255 caracteres).' },
+    client_id: { type: 'number', description: 'ID do cliente (search_client). Precisa estar ativo e no grupo técnico do agente.' },
+    contract_type_id: { type: 'number', description: 'ID do tipo de contrato de modalidade Horas ou Horas cumulativas (list_contract_types).' },
+    contract_duration: { type: ['number', 'null'], description: 'Vigência em meses (1 a 120). null = indeterminada (aí rider.duration é obrigatório).' },
+    automatic_renewal: { type: 'boolean', description: 'Renovação automática. Horas cumulativas não tem renovação automática: true dá erro (false é aceito).' },
+    billing_in_batch: { type: 'boolean', description: 'Faturamento em lote.' },
+    automatic_billing: { type: 'boolean', description: 'Faturamento automático (exige billing_days_before).' },
+    billing_days_before: { type: ['number', 'null'], description: 'Faturar quantos dias antes do vencimento (0 a 28). Obrigatório com automatic_billing: true.' },
+    technical_observations: { type: 'string', description: 'Observações técnicas (até 5000 caracteres).' },
+    rider: {
+      type: ['object', 'null'],
+      description: 'Aditivo 1.0 do contrato.',
+      properties: {
+        start_date: { type: 'string', description: 'Início (YYYY-MM-DD). A API usa o dia 1 do mês informado.' },
+        duration: { type: 'number', description: 'Ciclo de reajuste em meses (1 a 120). Sem ele, o ciclo é a vigência.' },
+        period: { type: 'number', enum: PERIODS, description: `Ciclo de faturamento ${PERIOD_DESCRIPTION}.` },
+        closing_period: { type: 'number', enum: PERIODS, description: `Ciclo de fechamento ${PERIOD_DESCRIPTION}; múltiplo do ciclo de faturamento.` },
+        billing: { type: 'number', enum: [1], description: 'Cobrança postecipada (1), a única aceita em Horas e Horas cumulativas. Padrão: 1.' },
+        due_day: { type: 'number', description: 'Dia de vencimento (1 a 28).' },
+        value: { type: 'number', description: 'Valor mensal.' },
+        discount_value: { type: 'number', description: 'Desconto em valor (R$).' },
+        qtd_hours: { type: 'number', description: 'Horas por ciclo de fechamento (maior que zero).' },
+        surplus_hour_value: { type: 'number', description: 'Valor da hora excedente (≥ 0).' },
+        accumulation_cycle: { type: 'number', description: 'SÓ Horas cumulativas (obrigatório lá): ciclo de acúmulo de horas — quantos ciclos de fechamento as horas não usadas valem como crédito. Inteiro de 1 a 120, no máximo o ciclo de reajuste dividido pelo ciclo de fechamento.' },
+        description: { type: 'string', description: 'Descrição do aditivo.' }
+      }
+    }
+  };
+}
+
+module.exports = {
+  PERIODS,
+  CONTRACT_RULES,
+  CONTRACT_RIDER_RULES,
+  CREATE_RIDER_REQUIRED,
+  checkValue,
+  pickFields,
+  missingFields,
+  buildContractBody,
+  contractBodySchemaProps
+};

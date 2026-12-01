@@ -154,7 +154,7 @@ Qualquer cliente MCP funciona com o servidor hospedado:
 - **Mesas e catálogo**: explorar mesas, estágios, prioridades e itens de catálogo sem sair do chat; criar mesas de serviço (`create_desk` — a API não exclui mesas)
 - **Campos personalizados**: descobrir entidades, campos e opções para preencher campos customizados corretamente; criar e editar a estrutura (grupos, subcampos e opções) diretamente via IA — sem exclusão na API v2, correções via `update_*` ou pelo portal
 - **Base de conhecimento**: listar e criar artigos, com busca por título/tags e filtro por pasta
-- **Contratos**: listar contratos da organização com filtros por cliente, tipo e status, distinguindo contratos de grupos de contrato (modalidade Compartilhado, linhas "· grupo"); detalhe de um grupo de contrato com seus contratos-membro via `get_contract_group`; consumo e saldo por ciclo de apuração de um contrato individual (`get_contract_usage`); histórico de aditivos de contrato ou grupo, com valor e início de cada aditivo anterior, inclusive os excluídos (`get_contract_history`); quadro de reajuste — contratos e grupos cujo aditivo vigente encerra até um mês, com os valores-base (`list_contract_readjustments`); lembretes de consumo múltiplos (um alerta por linha) em `get_contract`/`get_contract_group`. `get_contract` e `get_contract_group` também trazem avisos de vencimento/reajuste, deslocamentos ativos, anexos (link temporário) e se o contrato permite apontar. Edição dos campos de cadastro de contratos de Horas e Crédito — Permitir apontar, renovação, nome e observações, sem mexer no aditivo nem no faturamento (`update_contract`, só ID de contrato — grupo de contrato não é editável); criar, listar e editar lembretes de consumo de contrato e de grupo de contrato (`list_consumption_reminders`, `create_consumption_reminder`, `update_consumption_reminder`).
+- **Contratos**: listar contratos da organização com filtros por cliente, tipo e status, distinguindo contratos de grupos de contrato (modalidade Compartilhado, linhas "· grupo"); detalhe de um grupo de contrato com seus contratos-membro via `get_contract_group`; consumo e saldo por ciclo de apuração de um contrato individual (`get_contract_usage`); histórico de aditivos de contrato ou grupo, com valor e início de cada aditivo anterior, inclusive os excluídos (`get_contract_history`); quadro de reajuste — contratos e grupos cujo aditivo vigente encerra até um mês, com os valores-base (`list_contract_readjustments`); lembretes de consumo múltiplos (um alerta por linha) em `get_contract`/`get_contract_group`. `get_contract` e `get_contract_group` também trazem avisos de vencimento/reajuste, deslocamentos ativos, anexos (link temporário) e se o contrato permite apontar. Edição de contratos de Horas e Crédito — cadastro (Permitir apontar, renovação, nome, observações), faturamento (automático, dias antes, em lote) e o aditivo vigente (dia de vencimento, descrição, valores) (`update_contract`, só ID de contrato — grupo de contrato não é editável), com prévia sem gravar do impacto nas parcelas (`preview_contract_billing`). **Contratos de Horas (por enquanto só Horas):** criar (`create_contract`), edição completa logo após criar (`update_contract_full`), cancelar e desfazer o cancelamento (`cancel_contract`, `delete_contract_rider`), excluir (`delete_contract`), aditivos — listar, detalhar, baixar o PDF, gerar, editar o último e excluir o mais recente informando qual (`list_contract_riders`, `get_contract_rider`, `get_contract_rider_pdf`, `create_contract_rider`, `update_contract_rider`, `delete_contract_rider`), avisos de vencimento/reajuste e deslocamentos (`create`/`update`/`delete_contract_notification`, `create`/`update`/`delete_contract_shift`), arquivos — listar, consultar e excluir (`list_contract_files`, `get_contract_file`, `delete_contract_file`) e reajuste em lote (`readjust_contracts`); criar, listar e editar lembretes de consumo de contrato e de grupo de contrato (`list_consumption_reminders`, `create_consumption_reminder`, `update_consumption_reminder`).
 - **Recursos (Equipamentos)**: listar, criar e atualizar equipamentos/ativos de clientes; inventário de hardware resumido na listagem (CPU, RAM, discos, antivírus, Windows Update, com alertas ⚠️) via `include_technical_info`; exibir detalhes completos de hardware e inventário de um recurso individual (processador, memória, discos, rede, SO, fabricante, campos personalizados) via `get_equipment`; consultar softwares instalados (inventário via agente); explorar grupos e tipos de recursos para montar fluxos de inventário de TI via IA
 - **Pré-Tickets**: listar e criar pré-tickets (solicitações em estágio pré-triagem, ainda não convertidas em tickets), com suporte a anexos (até 10 arquivos de 25MB cada)
 - **Templates de Mensagem**: listar templates HSM aprovados para WhatsApp via Gupshup (`list_gupshup_templates`) e WhatsApp Cloud/Meta (`list_whatsapp_cloud_templates`), para alimentar o fluxo de `send_message` com `template_id`
@@ -3424,11 +3424,15 @@ Get the detail of an individual contract (not Shared modality) by ID: name, clie
 ```
 
 ### update_contract
-Edit the registration fields of an individual contract (`PUT /contracts/{id}`, partial — only the fields you pass are sent). **Restricted scope:** the rider (value, discount, hours, surplus hour value, credit, fixed value, due day) and the **billing settings** (automatic billing, days before due date, batch billing) are **not** editable by this tool — they change billing and billing cycles of a real customer, so they stay in the TiFlux portal.
+Edit an individual contract (`PUT /contracts/{id}`, partial — only the fields you pass are sent): registration fields, **billing settings** and the **current rider**. Reopens the PR #131 decision: since the API documented `rider.*` and the billing fields in this `PUT` (Swagger snapshot 2026-11-25), they are accepted here. The API validates what each modality accepts; the MCP only drops unknown keys.
 
 **Contract IDs only.** The tool accepts **only a contract ID** — the ID of a `list_contracts` row with `kind=contract` (no `· grupo` suffix) or the one used in `get_contract`. **Contract groups are not editable by this tool:** API v2 has no `PUT` for contract groups, and groups and contracts have **independent numbering** (separate tables), so passing a group ID edits the standalone contract that happens to have the same number. The output always names the contract that was changed. Member contracts of a Shared group are refused by the API (`422`, `modality ... (shared) is not supported`) — groups and their members stay in the portal.
 
-**Which contracts:** only **Horas** and **Crédito** contracts are editable through the API.
+**Which contracts:** only **Horas**, **Horas cumulativas** and **Crédito** contracts are editable through this `PUT` (the `/full` edit is Horas and Horas cumulativas only). Horas cumulativas has no automatic renewal: `automatic_renewal: true` returns `422` unless it is already stored that way; the accumulation cycle does not change here (create a new rider).
+
+**Run `preview_contract_billing` first** when changing `rider.due_day`, `automatic_billing` or `billing_days_before`: it shows, without saving, which installments would end up with a due date or billing date in the past.
+
+**ATENÇÃO — billing and `rider` fields change what the client is charged:** the description tells the AI to confirm the values with the user before calling. When the call touches `rider` or a billing field, the tool reads the contract first (`GET /contracts/{id}`, best-effort, no retry and a 5 s timeout — a failed read never blocks the edit) and the response shows the previous value next to the new one (`R$ 2.000,00 (antes: R$ 1.500,00)`).
 
 **Permissions:** "Gerenciar contratos" + Tickets License (client users never have it).
 
@@ -3436,21 +3440,25 @@ Edit the registration fields of an individual contract (`PUT /contracts/{id}`, p
 - `contract_id` (number, required): contract ID only (`list_contracts` `kind=contract` row, without `· grupo`, or `get_contract`). Never a group ID.
 - `allow_appointment` (boolean): "Permitir apontar". `false` blocks new appointments on this contract's riders (they disappear from `get_ticket_service_types` and `create_appointment` returns "Contrato não permite apontamento"); `true` allows again.
 - `permit_appointments_readjustment` (boolean): allow appointments while the contract is pending readjustment.
-- `automatic_renewal` (boolean)
+- `automatic_renewal` (boolean): only `false` on Horas cumulativas.
 - `name` (string, up to 255 chars)
 - `technical_observations` (string, replaces the current text)
+- `automatic_billing` (boolean): automatic billing (`true` requires `billing_days_before`).
+- `billing_days_before` (number 0–28 or `null`): bill N days before the due date.
+- `billing_in_batch` (boolean): batch billing.
+- `rider` (object): current rider fields — `due_day` (1–28), `description`, `value`, `discount_value`; Horas: `qtd_hours` (> 0), `surplus_hour_value`; Crédito: `tax`. `due_day` and `description` work even on a billed rider; the values do not (to change values from a date on, create a new rider with `create_contract_rider`). Unknown keys inside `rider` are dropped.
 
-Any other argument (e.g. `rider`, `value`, `automatic_billing`, `billing_days_before`, `billing_in_batch`) is ignored and never sent.
+Any other argument (e.g. top-level `value`, `organization_id`) is ignored and never sent. A cancelled contract with a past date only accepts the billing fields (no `rider`); an expired contract cannot change `automatic_renewal`, `allow_appointment` or the rider values.
 
-**Local checks (no request):** no field to update; `name` empty or over 255 chars; non-boolean flags.
+**Local checks (no request):** no field to update; `name` empty or over 255 chars; non-boolean flags; `billing_days_before` outside 0–28; `rider` field out of range (e.g. `due_day` 31, `qtd_hours` 0).
 
-**Errors:** all `422` come as `42202`, so they are mapped by `detail`: Shared group member, unsupported modality (only Horas/Crédito), cancelled contract, inactive contract, contract without an active rider; any other field error is listed with the field name. `403` mentions "Gerenciar contratos" and that the API also answers `403` for a contract of another organization; `404` suggests `list_contracts`.
+**Errors:** all `422` come as `42202`, so they are mapped by `detail`: Shared group member, unsupported modality (only Horas/Crédito), cancelled contract, inactive contract, contract without an active rider, `billing_days_before` required with automatic billing, rider already billed (→ `create_contract_rider`), `qtd_hours` not greater than zero; any other field error is listed with the field name. `403` mentions "Gerenciar contratos" and that the API also answers `403` for a contract of another organization; `404` suggests `list_contracts`.
 
-**Returns:** contract (ID + name), each changed field with its new value (as returned by the API) and "Atualizado em", plus a reminder that **each changed field writes a line in the contract history** (`get_contract_history`, description prefixed with `[API]`).
+**Returns:** contract (ID + name), each changed field with its new value (as returned by the API; rider fields from `last_rider` when present, values in R$), "Atualizado em", a hint to check the next installments when due date/billing changed, and a reminder that **each changed field writes a line in the contract history** (`get_contract_history`, description prefixed with `[API]`).
 
 **Example:**
 ```json
-{ "contract_id": 82657, "allow_appointment": false }
+{ "contract_id": 82657, "rider": { "due_day": 15 }, "automatic_billing": true, "billing_days_before": 5 }
 ```
 
 ### list_consumption_reminders
@@ -3615,6 +3623,111 @@ Contract readjustment board (read-only): lists contracts **and** contract groups
 **Example:**
 ```json
 { "date": "2026-11-30", "client_ids": "845981", "limit": 50 }
+```
+
+### Hours contracts — create, riders, notices, shifts, files (21 tools)
+
+Tools for **Horas** and **Horas cumulativas** contracts (modality 6, called "Horas acumuladas" in the API docs — the portal says "Horas cumulativas"), matching what the contract screen does (API PR delivered with the Swagger snapshot 2026-11-25; Horas cumulativas and the rider delete by ID arrived in the snapshot 2026-11-30). **For now the API only writes to these two modalities** — every write, plus the reads of riders, PDF and files, answers `422 modality ... is not supported` for other modalities, and the MCP translates it to "por enquanto, só contratos de Horas e Horas cumulativas".
+
+**Horas cumulativas:** the rider takes `accumulation_cycle` — how many closing cycles the unused hours stay valid as credit (integer 1–120, at most the readjustment cycle divided by the closing cycle). It is **required** on `create_contract`/`update_contract_full` for this modality, accepted on the three `create_contract_rider` types (the only way to change it) and **not** accepted by `update_contract_rider`/`update_contract`. The modality has no automatic renewal (`automatic_renewal: true` → `422`, translated). Riders show "Ciclo de acúmulo de horas" when the field is present. The MCP does **not** replicate this rule: when the API releases other modalities, the tools start working without a release. Common `422`s (cancelled, inactive, expired contract, no active rider, invalid `contract_type_id`) are translated to actionable messages; a `404` on rider/file/PDF/preview reads means the contract does not exist, is **inactive**, or is a **member of a Shared group** (query it through `get_contract_group`).
+
+**Permissions:** reads (riders, PDF, files) need "Visualizar contratos" or "Gerenciar contratos"; writes need "Gerenciar contratos"; all need the Tickets License. Exceptions: `create_contract_shift` accepts "Gerenciar contratos" (clients of the agent's technical group) **or** "Gerenciar deslocamentos", while `update_contract_shift`/`delete_contract_shift` require **only** "Gerenciar deslocamentos"; `readjust_contracts` needs "Faturar serviços avulsos e contratos" or "Gerenciar contratos". Destructive tools say "ATENÇÃO — confirme com o usuário antes de chamar" in their description.
+
+**No automatic retry on writes:** every contract write (create, edit — including `update_contract` —, cancel, delete, riders, notices, shifts, files, readjustments) is sent **once**. On a timeout or network error the tool says the result is **uncertain** and asks to check the current state before trying again, instead of repeating the write blindly. This includes `429` (rate limit): the write is not repeated automatically either — the tool says **nothing was saved** and that it is safe to try again after a few seconds. `preview_contract_billing` is also sent once, for consistency; only reads (`GET`) keep the automatic retry. `preview_contract_billing` writes nothing, but the API requires "Gerenciar contratos" for it.
+
+**Not supported:** uploading a contract file (`POST /contracts/{contract_id}/files`) — use the portal (tracked in the attachments-by-URL spec).
+
+#### list_contract_riders
+List a contract's riders in number/version order (1.0, 1.1, 2.0…): ID, period (start → end, or the cancellation date on the cancellation rider), monthly value, discount, hours per closing cycle, surplus hour value and due day; description truncated. No pagination in the API: the output is capped at ~40k chars, and above 50 riders it switches to compact automatically.
+```json
+{ "contract_id": 123 }
+```
+
+#### get_contract_rider
+Rider detail: period, values, hours, cycles (billing/closing/readjustment), contract term and expiration, whether it is **editable** (only the last rider, without billing), has billing / appointments, changed fields, author and description (up to 1000 chars, with a cut indicator).
+```json
+{ "contract_id": 123, "rider_id": 456 }
+```
+
+#### get_contract_rider_pdf
+Download the rider PDF. Returns a text summary (file name, size) in `content[0]` and the file as an **EmbeddedResource** in `content[1]`: `{ "type": "resource", "resource": { "uri": "tiflux://contracts/123/riders/456.pdf", "mimeType": "application/pdf", "blob": "<base64>" } }`. Above ~4.5 MB of base64 (below the 6 MB Lambda response limit) the tool returns an actionable error instead of the blob. Without the "see values" permission the PDF prints `--` for values.
+```json
+{ "contract_id": 123, "rider_id": 456 }
+```
+
+#### create_contract_rider
+Create a new rider; whatever is not sent is copied from the last rider. `rider_type` (required): `during_contract` (same number, next version; **requires** `start_date`, month only), `end_of_cycle` (next number, from the day after the last rider ends; only when the readjustment cycle differs from the term and before expiration) or `due_date_new` (next number, from the day after expiration; accepts `contract_duration`: `null` = indefinite, omitted = keep). Optional: `duration`, `period`, `closing_period` (1/2/3/6/12), `due_day` (1–28), `value`, `discount_value`, `qtd_hours` (> 0), `surplus_hour_value`, `accumulation_cycle` (Horas cumulativas, 1–120), `description`. For a readjustment send the already-readjusted values. `start_date` outside `during_contract` and `contract_duration` outside `due_date_new` are rejected locally.
+```json
+{ "contract_id": 123, "rider_type": "during_contract", "start_date": "2026-06-01", "value": 5500 }
+```
+
+#### update_contract_rider
+Edit the **last** rider, if it has no billing: `value`, `discount_value`, `description`, `qtd_hours`, `surplus_hour_value` (only those sent). Installments are not regenerated. `accumulation_cycle` is not accepted (create a new rider to change it). `422 Only the last rider can be edited` / `This rider already has billings.` point to `create_contract_rider`.
+```json
+{ "contract_id": 123, "rider_id": 456, "value": 6000 }
+```
+
+#### delete_contract_rider
+Delete the rider given in `rider_id` (required, with `contract_id`) via `DELETE /contracts/{contract_id}/riders/{id}`. The API only deletes the **most recent** rider: any other ID answers `422 Only the last rider can be deleted` and nothing is deleted (the tool points to `list_contract_riders`). Repeating the call with the same ID after the deletion answers `404` and does **not** delete the previous rider, so the tool calls the `DELETE` directly, without listing the riders first. Rider 1.0, billed riders and riders with appointments cannot be deleted. On a **cancelled** contract, deleting the cancellation rider **undoes the cancellation** — but automatic renewal and the shifts deactivated by the cancellation **do not come back** on their own (the response says so).
+```json
+{ "contract_id": 123, "rider_id": 456 }
+```
+
+#### list_contract_files / get_contract_file / delete_contract_file
+List the files attached to a contract (ID, name, type — `—` when null —, size, signed URL valid for **72 h**; compact mode omits the URL), get one file, or delete one (`ATENÇÃO`; `422` for an inactive contract). No pagination in the API.
+```json
+{ "contract_id": 123, "file_id": 1 }
+```
+
+#### create_contract_notification / update_contract_notification / delete_contract_notification
+Expiration/readjustment e-mail notices. Create: `email` and `period` (days in advance, ≥ 1) required; `cancellation` = notice of the contract **expiration** (not of cancellation) and `readjust` = notice of the readjustment (end of the last rider), both `true` by default in the API (not sent when omitted). Update: only `cancellation`/`readjust` — e-mail and advance cannot change (delete and recreate; `email`/`period` passed anyway are ignored with a warning). Delete: `ATENÇÃO`. The notice IDs are shown by `get_contract` (`(#id)` after the e-mail).
+```json
+{ "contract_id": 123, "email": "gestor@cliente.com", "period": 30, "cancellation": true }
+```
+
+#### create_contract_shift / update_contract_shift / delete_contract_shift
+Contract shifts (travel): `name` (unique among the active shifts of the client), `value` (≥ 0, charged per extra shift) and `qtd_per_period` (included per period, ≥ 0). Update is partial. Delete is a **soft delete**: appointments already made keep the shift, and it no longer accepts changes (`404`). The `403` of update/delete says it requires **"Gerenciar deslocamentos"**. IDs are shown by `get_contract`.
+```json
+{ "contract_id": 123, "name": "Centro", "value": 80, "qtd_per_period": 2 }
+```
+
+#### create_contract
+Create a Horas or Horas cumulativas contract with rider 1.0. Required: `name`, `client_id`, `contract_type_id` (a Horas or Horas cumulativas type from `list_contract_types`) and `rider` with `start_date`, `period`, `closing_period`, `due_day`, `value`, `qtd_hours`, `surplus_hour_value` (plus `rider.accumulation_cycle` on Horas cumulativas); plus `contract_duration` (1–120 months) or, with `contract_duration: null` (indefinite), `rider.duration`. Optional: `automatic_renewal`, `billing_in_batch`, `automatic_billing`, `billing_days_before` (0–28), `technical_observations`, `rider.billing` (only `1`, postpaid), `rider.discount_value`, `rider.description`. Shape and enums are checked locally; calendar rules (closing multiple of billing, readjustment cycle divides the term…) come from the API and are translated. The response reuses the `get_contract` formatter. Notices and shifts go through their own tools.
+```json
+{
+  "name": "Suporte 2027", "client_id": 10, "contract_type_id": 3, "contract_duration": 12,
+  "rider": { "start_date": "2026-12-01", "period": 1, "closing_period": 1, "due_day": 10, "value": 5000, "qtd_hours": 160, "surplus_hour_value": 50 }
+}
+```
+
+#### update_contract_full
+Full edit (all `create_contract` fields, including client and rider 1.0) — **only** for an active contract with a single rider, no billing, no appointments and not expired (typically right after creating). Nothing is required; `rider` may be `null`; `rider.start_date`/`rider.duration` do not accept `null`. Changing `contract_type_id` only works within the same modality (Horas ↔ Horas, Horas cumulativas ↔ Horas cumulativas). Otherwise use `update_contract` or `create_contract_rider` (the `422` says so).
+```json
+{ "contract_id": 9100, "name": "Suporte 2027 — revisado" }
+```
+
+#### cancel_contract
+Cancel a contract at `cancel_date` (YYYY-MM-DD, required). `ATENÇÃO`: writes the cancellation rider, turns automatic renewal off and schedules the shifts' deactivation for the next day. The date must be within the last rider, not after expiration, and on/after the last billed day (the `422` shows the minimum date, e.g. "a partir de **10/11/2026**"); no appointments in open tickets. Undo with `delete_contract_rider`.
+```json
+{ "contract_id": 9100, "cancel_date": "2026-12-31" }
+```
+
+#### delete_contract
+Delete a contract with all riders and installments — **irreversible** (`ATENÇÃO`). A `GET /contracts/{id}` pre-check echoes the contract name and client in the response (and stops on `404`). The API refuses billed contracts or contracts with appointments (→ `cancel_contract`).
+```json
+{ "contract_id": 9100 }
+```
+
+#### preview_contract_billing
+Preview, **without saving**, of the impact of changing `due_day` (1–28), `automatic_billing` and/or `billing_days_before` (0–28): counters of cycles whose due date / billing date would fall in the past, and the affected cycles (current → new due date, new billing date) with the past ones highlighted. Empty body allowed. Run it before `update_contract` with those fields.
+```json
+{ "contract_id": 9100, "due_day": 20 }
+```
+
+#### readjust_contracts
+Batch readjustment (up to 200 contracts): `contracts[]` with `id` and `rider_id` (the pending rider from `list_contract_readjustments`) and optional `value`/`surplus_hour_value`; optional `percentage` (0–1000; without it the values are saved as sent) and `description`. A contract that cannot be readjusted does not break the batch: the response lists readjusted IDs and the non-readjusted ones with the reason. Readjusted items sent with `value: 0` are highlighted in the response (the monthly value may have been zeroed).
+```json
+{ "percentage": 4.5, "description": "IPCA 2026", "contracts": [{ "id": 101, "rider_id": 11 }] }
 ```
 
 ### list_equipments
@@ -4867,7 +4980,19 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `POST /knowledge-folders` - Create a new knowledge base folder (`create_knowledge_folder`). Required: `title`. Optional: `description`, `icon`, `tags`. The new folder always starts empty (`qty_knowledges: 0`). Requires "Gerenciar conhecimento" permission
 - `GET /contracts` - List the organization's contracts (`list_contracts`). Returns 14 fields per contract plus `kind` (`"contract"` | `"contract_group"`); secondary fields (IDs, `rider_value`/`rider_tax`, durations) exposed via `include_details: true`. Header `X-Total-Items` for total count. Monetary fields require "Visualizar valores dos tickets" permission (otherwise `"--"`). Inactive records never appear, regardless of `status`.
 - `GET /contracts/{id}` - Get the detail of an individual (non-Shared) contract, including its last rider (`get_contract`). A contract that is a member of a contract group returns `404` here (member contracts are queried through `get_contract_group` instead). Monetary fields of the rider require "Visualizar valores dos tickets" permission (otherwise `"--"`). Requires "Visualizar contratos" permission + Tickets License.
-- `PUT /contracts/{id}` - Edit the registration fields of an individual Horas/Crédito contract (`update_contract`): `allow_appointment`, `permit_appointments_readjustment`, `automatic_renewal`, `name`, `technical_observations` (contract IDs only — there is no `PUT` for contract groups and group IDs are an independent numbering). The `rider` object and the billing fields are out of the tool's scope. Each changed field writes an `[API]` line in the contract history. Shared group members answer `422`. Requires "Gerenciar contratos" + Tickets License.
+- `PUT /contracts/{id}` - Edit an individual Horas/Crédito contract (`update_contract`): registration fields (`allow_appointment`, `permit_appointments_readjustment`, `automatic_renewal`, `name`, `technical_observations`), billing fields (`automatic_billing`, `billing_days_before`, `billing_in_batch`) and the current rider (`rider.due_day`, `description`, `value`, `discount_value`, `qtd_hours`, `surplus_hour_value`; Crédito `tax`). Contract IDs only (no `PUT` for groups; independent numbering). Each changed field writes an `[API]` line in the contract history. When `rider` or a billing field is sent, a best-effort `GET /contracts/{id}` runs first to echo the previous values. Shared group members answer `422`. Requires "Gerenciar contratos" + Tickets License.
+- `PUT /contracts/{id}/full` - Full edit of a Horas contract with a single rider, no billing/appointments (`update_contract_full`).
+- `POST /contracts` - Create a Horas contract with rider 1.0 (`create_contract`).
+- `POST /contracts/{id}/cancel` - Cancel a Horas contract at `cancel_date` (`cancel_contract`).
+- `DELETE /contracts/{id}` - Delete a Horas/Horas cumulativas contract, riders and installments (`delete_contract`, with a `GET /contracts/{id}` pre-check).
+- `POST /contracts/{id}/billing-preview` - Preview, without saving, of the due date/billing change impact (`preview_contract_billing`).
+- `POST /contracts/readjustments` - Batch readjustment, up to 200 contracts (`readjust_contracts`). Requires "Faturar serviços avulsos e contratos" or "Gerenciar contratos".
+- `GET /contracts/{contract_id}/riders`, `GET /contracts/{contract_id}/riders/{id}` - Riders of a Horas/Horas cumulativas contract (`list_contract_riders`, `get_contract_rider`). Plain array, no pagination.
+- `GET /contracts/{contract_id}/riders/{id}/pdf` - Rider PDF, binary `application/pdf`, returned as an MCP EmbeddedResource (`get_contract_rider_pdf`).
+- `POST /contracts/{contract_id}/riders`, `PUT /contracts/{contract_id}/riders/{id}`, `DELETE /contracts/{contract_id}/riders/{id}` - Create a rider, edit the last rider, delete the most recent rider by ID (`create_contract_rider`, `update_contract_rider`, `delete_contract_rider`).
+- `GET /contracts/{contract_id}/files`, `GET /contracts/{contract_id}/files/{id}`, `DELETE /contracts/{contract_id}/files/{id}` - Contract files, signed URL valid for 72 h (`list_contract_files`, `get_contract_file`, `delete_contract_file`). Upload (`POST`) is not supported by the MCP.
+- `POST /contracts/{contract_id}/notifications`, `PUT /contracts/{contract_id}/notifications/{id}`, `DELETE /contracts/{contract_id}/notifications/{id}` - Expiration/readjustment e-mail notices (`create_contract_notification`, `update_contract_notification`, `delete_contract_notification`).
+- `POST /contracts/{contract_id}/shifts`, `PUT /contracts/{contract_id}/shifts/{id}`, `DELETE /contracts/{contract_id}/shifts/{id}` - Contract shifts; update/delete require "Gerenciar deslocamentos" (`create_contract_shift`, `update_contract_shift`, `delete_contract_shift`).
 - `GET /contracts/{contract_id}/consumption-reminders`, `GET /contract-groups/{contract_group_id}/consumption-reminders` - List consumption reminders (`list_consumption_reminders`). Plain array, no pagination, max 10. Requires "Visualizar contratos".
 - `POST /contracts/{contract_id}/consumption-reminders`, `POST /contract-groups/{contract_group_id}/consumption-reminders` - Create a consumption reminder (`create_consumption_reminder`). Flat body `percentages`/`emails`/`alert_scope` (unknown keys → `400`). Requires "Gerenciar contratos".
 - `PUT /contracts/{contract_id}/consumption-reminders/{id}`, `PUT /contract-groups/{contract_group_id}/consumption-reminders/{id}` - Update a consumption reminder (`update_consumption_reminder`); lists replace the current ones. No DELETE in the API. Requires "Gerenciar contratos".

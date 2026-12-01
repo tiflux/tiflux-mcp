@@ -15,7 +15,29 @@ const slices = [
   require('./updateContract'),
   require('./listConsumptionReminders'),
   require('./createConsumptionReminder'),
-  require('./updateConsumptionReminder')
+  require('./updateConsumptionReminder'),
+  // Contratos de Horas (spec 2026-11-25-contratos-horas-criar-aditivos-notificacoes-deslocamentos)
+  require('./listContractRiders'),
+  require('./getContractRider'),
+  require('./getContractRiderPdf'),
+  require('./createContractRider'),
+  require('./updateContractRider'),
+  require('./deleteContractRider'),
+  require('./listContractFiles'),
+  require('./getContractFile'),
+  require('./deleteContractFile'),
+  require('./createContractNotification'),
+  require('./updateContractNotification'),
+  require('./deleteContractNotification'),
+  require('./createContractShift'),
+  require('./updateContractShift'),
+  require('./deleteContractShift'),
+  require('./createContract'),
+  require('./updateContractFull'),
+  require('./cancelContract'),
+  require('./deleteContract'),
+  require('./previewContractBilling'),
+  require('./readjustContracts')
 ];
 
 class ContractTools {

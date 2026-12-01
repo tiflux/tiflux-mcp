@@ -168,7 +168,9 @@ function notificationTriggers(n) {
 function formatNotificationItem(n) {
   const hasPeriod = n.period !== null && n.period !== undefined;
   const days = hasPeriod ? `${n.period} dias antes` : '—';
-  return `- ${escapeCell(n.email || '—')} · ${days} · ${notificationTriggers(n)}\n`;
+  // `(#id)` e o alvo de update/delete_contract_notification (mesmo padrao do formatShiftItem).
+  const idPart = n.id !== null && n.id !== undefined ? ` (#${n.id})` : '';
+  return `- ${escapeCell(n.email || '—')}${idPart} · ${days} · ${notificationTriggers(n)}\n`;
 }
 
 /**
@@ -514,7 +516,17 @@ function formatReminderSaved(heading, ownerLabel, reminder, { percentagesSent })
   return lines.join('\n');
 }
 
+/**
+ * Opcoes da leitura feita ANTES de uma escrita de contrato (GET /contracts/{id} em
+ * update_contract e delete_contract): sem retry e com timeout curto. Com o retry
+ * padrao de GET (ate 3 x 15 s) a leitura podia consumir os 30 s da Lambda e o
+ * runtime matar a escrita ja enviada, sem a mensagem de "resultado incerto".
+ * 5 s de leitura + 15 s da escrita cabem no limite.
+ */
+const PRE_WRITE_READ_OPTIONS = Object.freeze({ maxRetries: 0, timeout: 5000 });
+
 module.exports = {
+  PRE_WRITE_READ_OPTIONS,
   CONTRACTS_PERMISSION_HINT,
   contractsLicenseErrorResponse,
   contractApiErrorResponse,
@@ -526,7 +538,11 @@ module.exports = {
   formatBilling,
   formatConsumptionReminder,
   formatContractNotifications,
+  formatNotificationItem,
+  notificationTriggers,
   formatContractShifts,
+  formatShiftItem,
+  formatFileItem,
   formatContractFiles,
   contractExtrasLines,
   formatContractExtrasCompact,

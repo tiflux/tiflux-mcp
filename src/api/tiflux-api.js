@@ -17,6 +17,9 @@ const { MAX_BASE64_BYTES_25MB } = require('../tools/_shared/fileValidation');
 
 const DEFAULT_TIMEOUT_MS = 15000;
 
+/** Opcao de request sem retry (escritas nao idempotentes / exclusoes). */
+const NO_RETRY = Object.freeze({ maxRetries: 0 });
+
 /**
  * Anexa uma lista CSV de ids a `params`, com dedup + cap de 15 itens (contrato da
  * Swagger de GET /tickets: "maximo 15 itens, sem duplicados" — erro 42201). So
@@ -652,9 +655,11 @@ class TiFluxAPI {
    * de 404 para contrato-membro-de-grupo ficam no slice `get_contract`.
    *
    * @param {number|string} id - ID do contrato
+   * @param {Object} [requestOptions] - repassado ao HttpClient (ex.: leitura antes de
+   *   escrita usa `{ maxRetries: 0, timeout }` para nao consumir o tempo da Lambda)
    */
-  async getContract(id) {
-    return await this.makeRequest(`/contracts/${id}`);
+  async getContract(id, requestOptions = {}) {
+    return await this.makeRequest(`/contracts/${id}`, 'GET', null, {}, requestOptions);
   }
 
   /**
@@ -686,7 +691,8 @@ class TiFluxAPI {
    */
   async updateContract(contractId, body) {
     const jsonData = JSON.stringify(body);
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}`, 'PUT', jsonData, this._jsonHeaders(jsonData));
+    // Sem retry: escrita (spec contratos-horas — erro claro em vez de repetir as cegas).
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}`, 'PUT', jsonData, this._jsonHeaders(jsonData), NO_RETRY);
   }
 
   /** Headers de escrita JSON (Content-Type + Content-Length). So transporte. */
@@ -754,6 +760,148 @@ class TiFluxAPI {
       return await this.makeRequest(`/contract-groups/${id}/consumption-reminders/${rid}`, 'PUT', jsonData, headers);
     }
     return await this.makeRequest(`/contracts/${id}/consumption-reminders/${rid}`, 'PUT', jsonData, headers);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Contratos de Horas — escrita, aditivos, arquivos, notificacoes, deslocamentos
+  // (spec 2026-11-25-contratos-horas-criar-aditivos-notificacoes-deslocamentos).
+  // So transporte (BE-003): validacao, corpo, mapeamento de 422 e formatacao
+  // ficam nos slices `src/tools/contracts/*`. Paths literais (o coverage do
+  // `swagger_analyze.py` le o template do makeRequest).
+  // ---------------------------------------------------------------------------
+
+  // Retry: TODA escrita desta secao (POST/PUT/DELETE) vai com `{ maxRetries: 0 }`
+  // (NO_RETRY) — melhor devolver erro claro (o slice avisa que o resultado e
+  // incerto) do que repetir escrita/exclusao as cegas apos timeout/erro de rede.
+  // Vale tambem para 429 (decisao do dono do produto: escrita nunca repete
+  // sozinha; o slice diz que nada foi gravado e que pode tentar de novo). A
+  // previa POST billing-preview tambem vai sem retry, por coerencia. So os GET
+  // mantem retry.
+
+  /** JSON + headers de escrita prontos para o makeRequest. */
+  _jsonWrite(body) {
+    const jsonData = JSON.stringify(body ?? {});
+    return [jsonData, this._jsonHeaders(jsonData)];
+  }
+
+  /** POST /contracts — cria contrato (Horas). */
+  async createContract(body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contracts`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** PUT /contracts/{id}/full — edicao completa (contrato ativo com 1 aditivo, sem faturamento/apontamentos). */
+  async updateContractFull(contractId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/full`, 'PUT', jsonData, headers, NO_RETRY);
+  }
+
+  /** POST /contracts/{id}/cancel — body { cancel_date }. */
+  async cancelContract(contractId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/cancel`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** DELETE /contracts/{id} — exclui contrato (204). */
+  async deleteContract(contractId) {
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}`, 'DELETE', null, {}, NO_RETRY);
+  }
+
+  /** POST /contracts/{id}/billing-preview — previa sem escrita. */
+  async previewContractBilling(contractId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    // Sem retry por coerencia com as demais rotas POST de contrato (nenhum POST repete sozinho).
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/billing-preview`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** POST /contracts/readjustments — reajuste em lote. */
+  async readjustContracts(body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contracts/readjustments`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** GET /contracts/{contract_id}/riders — aditivos (array, sem paginacao). */
+  async listContractRiders(contractId) {
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders`);
+  }
+
+  /** GET /contracts/{contract_id}/riders/{id}. */
+  async getContractRider(contractId, riderId) {
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders/${encodeURIComponent(riderId)}`);
+  }
+
+  /** GET /contracts/{contract_id}/riders/{id}/pdf — binario: `data` volta como Buffer em 2xx. */
+  async getContractRiderPdf(contractId, riderId) {
+    return await this.makeRequest(
+      `/contracts/${encodeURIComponent(contractId)}/riders/${encodeURIComponent(riderId)}/pdf`,
+      'GET', null, { accept: 'application/pdf, application/json' }, { responseType: 'buffer' }
+    );
+  }
+
+  /** POST /contracts/{contract_id}/riders — novo aditivo. */
+  async createContractRider(contractId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** PUT /contracts/{contract_id}/riders/{id} — edita o ultimo aditivo. */
+  async updateContractRider(contractId, riderId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders/${encodeURIComponent(riderId)}`, 'PUT', jsonData, headers, NO_RETRY);
+  }
+
+  /** DELETE /contracts/{contract_id}/riders/{id} — exclui o aditivo (a API so aceita o ultimo). */
+  async deleteContractRider(contractId, riderId) {
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders/${encodeURIComponent(riderId)}`, 'DELETE', null, {}, NO_RETRY);
+  }
+
+  /** GET /contracts/{contract_id}/files — arquivos (array, sem paginacao). */
+  async listContractFiles(contractId) {
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/files`);
+  }
+
+  /** GET /contracts/{contract_id}/files/{id}. */
+  async getContractFile(contractId, fileId) {
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/files/${encodeURIComponent(fileId)}`);
+  }
+
+  /** DELETE /contracts/{contract_id}/files/{id}. */
+  async deleteContractFile(contractId, fileId) {
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/files/${encodeURIComponent(fileId)}`, 'DELETE', null, {}, NO_RETRY);
+  }
+
+  /** POST /contracts/{contract_id}/notifications. */
+  async createContractNotification(contractId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/notifications`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** PUT /contracts/{contract_id}/notifications/{id}. */
+  async updateContractNotification(contractId, notificationId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/notifications/${encodeURIComponent(notificationId)}`, 'PUT', jsonData, headers, NO_RETRY);
+  }
+
+  /** DELETE /contracts/{contract_id}/notifications/{id}. */
+  async deleteContractNotification(contractId, notificationId) {
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/notifications/${encodeURIComponent(notificationId)}`, 'DELETE', null, {}, NO_RETRY);
+  }
+
+  /** POST /contracts/{contract_id}/shifts. */
+  async createContractShift(contractId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/shifts`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** PUT /contracts/{contract_id}/shifts/{id}. */
+  async updateContractShift(contractId, shiftId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/shifts/${encodeURIComponent(shiftId)}`, 'PUT', jsonData, headers, NO_RETRY);
+  }
+
+  /** DELETE /contracts/{contract_id}/shifts/{id}. */
+  async deleteContractShift(contractId, shiftId) {
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/shifts/${encodeURIComponent(shiftId)}`, 'DELETE', null, {}, NO_RETRY);
   }
 
   /**

@@ -3,18 +3,21 @@
  *
  * Endpoint: PUT /contracts/{id} (via api.updateContract). Body flat.
  *
- * Reverte em escopo restrito a decisao read-only do BL-036: so os campos de
- * cadastro do contrato (UPDATABLE_FIELDS) sao aceitos. O objeto `rider`
- * (valor, desconto, horas, hora excedente, credito, valor fixo, dia de
- * vencimento) fica FORA — mexe em faturamento/consumo de cliente real e libera
- * avisos de consumo. Os campos de faturamento (`automatic_billing`,
- * `billing_days_before`, `billing_in_batch`) tambem ficam FORA por decisao
- * humana no PR #131 (2026-11-10): mexem em cobranca e recalculam ciclos.
+ * Campos de cadastro (UPDATABLE_FIELDS), faturamento (`automatic_billing`,
+ * `billing_days_before`, `billing_in_batch`) e o objeto `rider` (allow-list
+ * RIDER_FIELDS: `due_day`, `description`, `value`, `discount_value`,
+ * `qtd_hours`, `surplus_hour_value` em Horas; `tax` em Credito). Reabre a
+ * decisao do PR #131 (2026-11-10), que deixava aditivo e faturamento de fora:
+ * a API passou a documentar esses campos no PUT (Swagger da API v2, spec
+ * 2026-11-25-contratos-horas-criar-aditivos-notificacoes-deslocamentos). A API
+ * valida o que vale por modalidade; o MCP so filtra chave desconhecida.
+ * `due_day` e `description` valem mesmo em aditivo faturado. A description
+ * recomenda `preview_contract_billing` antes de mexer em vencimento/faturamento.
  * Args fora da allow-list nunca vao no body.
  *
  * Regras da API (Swagger 2026-11-10 + validacao viva na base de teste):
  *   - Permissao "Gerenciar contratos" (403 sem ela; usuario-cliente nunca tem).
- *   - So contratos de Horas e Credito sao editaveis; contrato-membro de grupo
+ *   - So contratos de Horas, Horas cumulativas e Credito sao editaveis; contrato-membro de grupo
  *     Compartilhado responde 422 `modality: "...(shared) is not supported..."`
  *     (o GET do mesmo membro responde 404 — inconsistencia reportada a API).
  *   - So aceita ID de CONTRATO. Grupo de contrato nao tem PUT na API v2 e e
@@ -32,27 +35,60 @@ const {
   errorResponse, toolErrorResponse, withValidationResponse, apiFailureResponse,
   extractApiErrorCode, extractApiErrorDetail, formatApiErrorDetail
 } = require('../_shared/errors');
-const { dateTime } = require('../_shared/format');
+const { dateTime, currencyBRL } = require('../_shared/format');
 const {
-  contractsLicenseErrorResponse, contractApiErrorResponse, requirePositiveIdField
+  contractsLicenseErrorResponse, contractApiErrorResponse, requirePositiveIdField,
+  PRE_WRITE_READ_OPTIONS
 } = require('../_shared/contractShared');
+const { translateDetail, uncertainWriteResponse, rateLimitedResponse } = require('../_shared/contractWriteErrors');
+const { pickFields, CONTRACT_RIDER_RULES } = require('./contractBody');
 
 const UPDATABLE_FIELDS = [
   'allow_appointment',
   'permit_appointments_readjustment',
   'automatic_renewal',
   'name',
-  'technical_observations'
+  'technical_observations',
+  'automatic_billing',
+  'billing_days_before',
+  'billing_in_batch'
 ];
 
-const BOOLEAN_FIELDS = new Set(['allow_appointment', 'permit_appointments_readjustment', 'automatic_renewal']);
+const BOOLEAN_FIELDS = new Set(['allow_appointment', 'permit_appointments_readjustment', 'automatic_renewal', 'automatic_billing', 'billing_in_batch']);
+
+/** Allow-list do objeto `rider` (Horas: os 6 primeiros; Credito: due_day, description, value, discount_value, tax). */
+const RIDER_RULES = {
+  due_day: CONTRACT_RIDER_RULES.due_day,
+  description: CONTRACT_RIDER_RULES.description,
+  value: CONTRACT_RIDER_RULES.value,
+  discount_value: CONTRACT_RIDER_RULES.discount_value,
+  qtd_hours: CONTRACT_RIDER_RULES.qtd_hours,
+  surplus_hour_value: CONTRACT_RIDER_RULES.surplus_hour_value,
+  tax: { type: 'number', min: 0 }
+};
+const RIDER_FIELDS = Object.keys(RIDER_RULES);
+
+const BILLING_DAYS_RULE = { type: 'int', min: 0, max: 28, nullable: true };
 
 const FIELD_LABELS = {
   allow_appointment: 'Permite apontar',
   permit_appointments_readjustment: 'Permite apontamento pendente de reajuste',
   automatic_renewal: 'Renovação automática',
   name: 'Nome',
-  technical_observations: 'Observações técnicas'
+  technical_observations: 'Observações técnicas',
+  automatic_billing: 'Faturamento automático',
+  billing_days_before: 'Faturar dias antes do vencimento',
+  billing_in_batch: 'Faturamento em lote'
+};
+
+const RIDER_LABELS = {
+  due_day: 'Dia de vencimento',
+  description: 'Descrição do aditivo',
+  value: 'Valor mensal',
+  discount_value: 'Desconto',
+  qtd_hours: 'Horas por ciclo',
+  surplus_hour_value: 'Valor da hora excedente',
+  tax: 'Taxa'
 };
 
 const NAME_MAX = 255;
@@ -63,7 +99,7 @@ const MANAGE_PERMISSION_HINT =
 
 const schema = {
   name: 'update_contract',
-  description: 'Editar campos de cadastro de um contrato individual (PUT parcial — só os campos informados são enviados). Aceita SOMENTE ID de contrato (o ID de list_contracts kind=contract, linha sem sufixo "· grupo", ou o de get_contract). Grupo de contrato NÃO é editável por esta tool: a API v2 não tem PUT de grupo, e grupo e contrato têm numerações independentes — passar um ID de grupo altera o contrato avulso que tiver o mesmo número. Contrato-membro de grupo Compartilhado também é recusado pela API (422 de modalidade); grupo e membros seguem pelo portal. Campos aceitos: allow_appointment ("Permitir apontar"; com false, os aditivos do contrato somem de get_ticket_service_types e create_appointment é recusado), permit_appointments_readjustment, automatic_renewal, name e technical_observations. Fora do escopo: o aditivo (valor, desconto, horas, hora excedente, crédito, valor fixo, dia de vencimento) e o faturamento (faturamento automático, dias antes do vencimento, faturamento em lote), que mexem em cobrança e ciclos — continuam pelo portal. Só contratos de Horas e Crédito são editáveis pela API. Cada campo alterado grava uma linha no histórico do contrato (get_contract_history, prefixo "[API]"). Requer a permissão "Gerenciar contratos" + Licença Tickets.',
+  description: 'Editar um contrato individual (PUT parcial — só os campos informados são enviados): cadastro, faturamento e o aditivo vigente. Aceita SOMENTE ID de contrato (o ID de list_contracts kind=contract, linha sem sufixo "· grupo", ou o de get_contract). Grupo de contrato NÃO é editável por esta tool: a API v2 não tem PUT de grupo, e grupo e contrato têm numerações independentes — passar um ID de grupo altera o contrato avulso que tiver o mesmo número. Contrato-membro de grupo Compartilhado também é recusado pela API (422 de modalidade); grupo e membros seguem pelo portal. Campos de cadastro: allow_appointment ("Permitir apontar"; com false, os aditivos do contrato somem de get_ticket_service_types e create_appointment é recusado), permit_appointments_readjustment, automatic_renewal, name e technical_observations. Faturamento: automatic_billing, billing_days_before (0 a 28; obrigatório com automatic_billing true) e billing_in_batch. ATENÇÃO — campos de faturamento e do objeto rider mexem na cobrança do cliente: confirme os valores com o usuário antes de chamar (a resposta mostra o valor anterior ao lado do novo, quando o contrato pôde ser lido antes). Aditivo vigente (objeto rider): due_day (1 a 28), description, value, discount_value e, em Horas, qtd_hours e surplus_hour_value (em Crédito, tax); due_day e description valem mesmo em aditivo já faturado, os valores não. Antes de mudar rider.due_day, automatic_billing ou billing_days_before, rode preview_contract_billing (prévia sem gravar das parcelas que ficariam com data no passado). Contrato cancelado com data passada só aceita os campos de faturamento; contrato vencido não altera automatic_renewal, allow_appointment nem os valores do aditivo. Para mudar valores a partir de uma data, gere um novo aditivo com create_contract_rider. Só contratos de Horas, Horas cumulativas e Crédito são editáveis pela API. Horas cumulativas não tem renovação automática (automatic_renewal true é recusado, salvo se já estiver gravado assim) e o ciclo de acúmulo não muda aqui (use create_contract_rider). Cada campo alterado grava uma linha no histórico do contrato (get_contract_history, prefixo "[API]"). Requer a permissão "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -81,7 +117,7 @@ const schema = {
       },
       automatic_renewal: {
         type: 'boolean',
-        description: 'Renovação automática.'
+        description: 'Renovação automática. Em Horas cumulativas, true só é aceito se já estiver gravado assim (a modalidade não tem renovação automática); use false.'
       },
       name: {
         type: 'string',
@@ -90,6 +126,31 @@ const schema = {
       technical_observations: {
         type: 'string',
         description: 'Observações técnicas (substitui o texto atual).'
+      },
+      automatic_billing: {
+        type: 'boolean',
+        description: 'Faturamento automático. true exige billing_days_before. Rode preview_contract_billing antes.'
+      },
+      billing_days_before: {
+        type: ['number', 'null'],
+        description: 'Faturar quantos dias antes do vencimento (0 a 28). Rode preview_contract_billing antes.'
+      },
+      billing_in_batch: {
+        type: 'boolean',
+        description: 'Faturamento em lote.'
+      },
+      rider: {
+        type: 'object',
+        description: 'Campos do aditivo vigente (só os informados). Chaves desconhecidas são descartadas.',
+        properties: {
+          due_day: { type: 'number', description: 'Dia de vencimento (1 a 28). Vale mesmo em aditivo faturado. Rode preview_contract_billing antes.' },
+          description: { type: 'string', description: 'Descrição do aditivo. Vale mesmo em aditivo faturado.' },
+          value: { type: 'number', description: 'Valor mensal (≥ 0). Recusado em aditivo faturado.' },
+          discount_value: { type: 'number', description: 'Desconto em valor (≥ 0).' },
+          qtd_hours: { type: 'number', description: 'Horas — horas por ciclo de fechamento (> 0).' },
+          surplus_hour_value: { type: 'number', description: 'Horas — valor da hora excedente (≥ 0).' },
+          tax: { type: 'number', description: 'Crédito — taxa.' }
+        }
       }
     },
     required: ['contract_id']
@@ -105,6 +166,15 @@ function buildBody(args) {
   return body;
 }
 
+/** Objeto `rider` filtrado pela allow-list e validado. Devolve { rider } (pode ser undefined) ou { error }. */
+function buildRider(raw) {
+  if (raw === undefined) return {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: '`rider` deve ser um objeto (ex.: { "due_day": 10 }).' };
+  const picked = pickFields(raw, RIDER_RULES, 'rider.');
+  if (picked.error) return picked;
+  return Object.keys(picked.body).length > 0 ? { rider: picked.body } : {};
+}
+
 function invalid(contractId, message) {
   return errorResponse(`**❌ Não foi possível atualizar o contrato #${contractId}**\n\n${message}`);
 }
@@ -112,8 +182,8 @@ function invalid(contractId, message) {
 /** Guardas locais (sem request). Devolve resposta de erro ou null. */
 function validateBody(contractId, body) {
   if (Object.keys(body).length === 0) {
-    return invalid(contractId, `Nenhum campo para atualizar. Informe ao menos um entre: ${UPDATABLE_FIELDS.join(', ')}.\n\n` +
-      '*O aditivo (valor, horas, desconto, vencimento) e o faturamento não são editáveis por esta tool.*');
+    return invalid(contractId, `Nenhum campo para atualizar. Informe ao menos um entre: ${UPDATABLE_FIELDS.join(', ')} ou rider.{${RIDER_FIELDS.join(', ')}}.\n\n` +
+      '*Chaves desconhecidas dentro de `rider` são descartadas.*');
   }
   for (const field of BOOLEAN_FIELDS) {
     if (body[field] !== undefined && typeof body[field] !== 'boolean') {
@@ -127,42 +197,41 @@ function validateBody(contractId, body) {
   if (body.technical_observations !== undefined && typeof body.technical_observations !== 'string') {
     return invalid(contractId, '`technical_observations` deve ser texto.');
   }
-  return null;
-}
-
-/** Mensagens da API (detail) achatadas em uma lista de strings. */
-function detailMessages(detail, key) {
-  return [detail?.[key]].flat().filter(m => typeof m === 'string');
-}
-
-function detailIncludes(detail, key, fragment) {
-  return detailMessages(detail, key).some(m => m.includes(fragment));
-}
-
-/** 422 por `detail` (todos vem 42202). Null quando nao reconhece — cai no generico. */
-function mapped422(contractId, detail) {
-  if (detailIncludes(detail, 'modality', '(shared)')) {
-    return 'O ID informado é de um contrato-membro de grupo de contrato (Compartilhado). ' +
-      'Membros e grupos não são editáveis pela API — edite pelo portal do TiFlux.';
-  }
-  if (detailIncludes(detail, 'modality', 'not supported')) {
-    return 'Só contratos de **Horas** e **Crédito** são editáveis pela API. A modalidade deste contrato não é suportada — edite pelo portal do TiFlux.';
-  }
-  if (detailIncludes(detail, 'errors', 'cancelled contract')) {
-    return `O contrato #${contractId} está cancelado e não pode ser editado.`;
-  }
-  if (detailIncludes(detail, 'active', 'inactive contract')) {
-    return `O contrato #${contractId} está inativo e não pode ser editado.`;
-  }
-  if (detailIncludes(detail, 'errors', 'no active rider')) {
-    return `O contrato #${contractId} não tem aditivo ativo, então não pode ser editado pela API.`;
+  if (body.billing_days_before !== undefined) {
+    const r = pickFields({ billing_days_before: body.billing_days_before }, { billing_days_before: BILLING_DAYS_RULE });
+    if (r.error) return invalid(contractId, r.error);
+    body.billing_days_before = r.body.billing_days_before;
   }
   return null;
 }
+
+/** 422 especificos do update_contract (avaliados antes dos comuns de `contractWriteErrors`). */
+const UPDATE_422 = [
+  {
+    key: 'modality', fragment: '(shared)',
+    message: 'O ID informado é de um contrato-membro de grupo de contrato (Compartilhado). ' +
+      'Membros e grupos não são editáveis pela API — edite pelo portal do TiFlux.'
+  },
+  {
+    key: 'modality', fragment: 'not supported',
+    message: 'Só contratos de **Horas**, **Horas cumulativas** e **Crédito** são editáveis pela API. A modalidade deste contrato não é suportada — edite pelo portal do TiFlux.'
+  },
+  {
+    key: '*', fragment: 'cancelled contract',
+    message: (_m, ctx) => `O contrato${ctx.label} está cancelado e não pode ser editado (contrato cancelado com data passada só aceita os campos de faturamento, sem \`rider\`).`
+  },
+  { key: '*', fragment: 'inactive contract', message: (_m, ctx) => `O contrato${ctx.label} está inativo e não pode ser editado.` },
+  { key: '*', fragment: 'no active rider', message: (_m, ctx) => `O contrato${ctx.label} não tem aditivo ativo, então não pode ser editado pela API.` }
+];
 
 function apiErrorResult(contractId, response) {
   const errorCode = extractApiErrorCode(response);
   const title = `Erro ao atualizar contrato #${contractId}`;
+
+  const uncertain = uncertainWriteResponse(title, response);
+  if (uncertain) return uncertain;
+  const rateLimited = rateLimitedResponse(title, response);
+  if (rateLimited) return rateLimited;
 
   if (errorCode === 40304) return contractsLicenseErrorResponse();
 
@@ -180,8 +249,8 @@ function apiErrorResult(contractId, response) {
 
   if (response.status === 422) {
     const detail = extractApiErrorDetail(response);
-    const known = mapped422(contractId, detail);
-    if (known) return contractApiErrorResponse(title, response, known);
+    const { lines, known } = translateDetail(detail, UPDATE_422, { contractId, label: ` #${contractId}` });
+    if (known) return contractApiErrorResponse(title, response, lines.join('\n'));
     const fields = formatApiErrorDetail(response);
     return contractApiErrorResponse(
       `${title}: dados inválidos`,
@@ -193,13 +262,79 @@ function apiErrorResult(contractId, response) {
   return apiFailureResponse(`**❌ ${title}**`, response, '*Verifique os dados informados e suas permissões.*');
 }
 
+const BILLING_FIELDS = ['automatic_billing', 'billing_days_before', 'billing_in_batch'];
+
+/** Envio mexe em cobranca (rider ou faturamento)? So entao lemos o estado anterior. */
+function touchesBilling(body) {
+  return body.rider !== undefined || BILLING_FIELDS.some(f => body[f] !== undefined);
+}
+
+/**
+ * Estado ANTERIOR do contrato (GET /contracts/{id}), best-effort: so para ecoar
+ * "antes → depois" na resposta. Falha/erro nunca bloqueia o PUT → `null`.
+ * Sem retry e com timeout curto (PRE_WRITE_READ_OPTIONS): a leitura e cosmetica e
+ * nao pode consumir o tempo da Lambda que o PUT precisa.
+ */
+async function fetchPrevious(api, contractId) {
+  try {
+    const response = await api.getContract(contractId, PRE_WRITE_READ_OPTIONS);
+    const data = response?.data;
+    return !response?.error && data && typeof data === 'object' && !Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** "160:30" → 160.5; qualquer outra coisa volta como veio. */
+function hoursToDecimal(value) {
+  const match = typeof value === 'string' ? /^(\d+):(\d{2})$/.exec(value) : null;
+  return match ? Math.round((Number(match[1]) + Number(match[2]) / 60) * 100) / 100 : value;
+}
+
+/**
+ * Valor de um campo do aditivo lido da API. `qtd_hours` vem "160:00" e
+ * `qtd_hours_decimal` 160: normaliza para decimal (mesmo formato do valor
+ * enviado), para "antes" e "depois" sairem no mesmo formato.
+ */
+function riderFieldValue(rider, field) {
+  if (!rider || typeof rider !== 'object') return undefined;
+  if (field !== 'qtd_hours') return rider[field];
+  return rider.qtd_hours_decimal !== undefined ? rider.qtd_hours_decimal : hoursToDecimal(rider.qtd_hours);
+}
+
+function withPrevious(text, previousText) {
+  return previousText === undefined ? text : `${text} (antes: ${previousText})`;
+}
+
 function displayValue(field, value) {
   if (value === null || value === undefined) return '—';
   if (BOOLEAN_FIELDS.has(field)) return value ? 'Sim' : 'Não';
   return String(value);
 }
 
-function formatUpdated(contractId, body, data) {
+function riderDisplay(field, value) {
+  if (value === null || value === undefined) return '—';
+  if (['value', 'discount_value', 'surplus_hour_value', 'tax'].includes(field)) return currencyBRL(value);
+  return String(value);
+}
+
+/**
+ * Linhas do aditivo alterado: valor final de `last_rider` quando a API devolver;
+ * senao o enviado. Com `prevRider`, ecoa o valor anterior.
+ */
+function riderUpdatedLines(rider, lastRider, prevRider) {
+  if (!rider) return [];
+  const final = lastRider && typeof lastRider === 'object' ? lastRider : {};
+  return Object.keys(rider).map(field => {
+    const finalValue = riderFieldValue(final, field);
+    const value = finalValue !== undefined ? finalValue : rider[field];
+    const prev = riderFieldValue(prevRider, field);
+    const prevText = prev === undefined ? undefined : riderDisplay(field, prev);
+    return withPrevious(`- Aditivo — ${RIDER_LABELS[field]}: ${riderDisplay(field, value)}`, prevText);
+  });
+}
+
+function formatUpdated(contractId, body, data, previous = null) {
   const c = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
   const lines = [
     `**✅ Contrato #${c.id ?? contractId} atualizado**`,
@@ -208,11 +343,18 @@ function formatUpdated(contractId, body, data) {
     '**Campos alterados:**'
   ];
   for (const field of Object.keys(body)) {
+    if (field === 'rider') continue;
     // Mostra o valor que a API devolveu (estado final); cai no enviado se a resposta nao trouxer o campo.
     const value = c[field] !== undefined ? c[field] : body[field];
-    lines.push(`- ${FIELD_LABELS[field]}: ${displayValue(field, value)}`);
+    const line = `- ${FIELD_LABELS[field]}: ${displayValue(field, value)}`;
+    const showPrev = previous && BILLING_FIELDS.includes(field) && previous[field] !== undefined;
+    lines.push(showPrev ? withPrevious(line, displayValue(field, previous[field])) : line);
   }
+  lines.push(...riderUpdatedLines(body.rider, c.last_rider, previous?.last_rider));
   if (c.updated_at) lines.push('', `**Atualizado em:** ${dateTime(c.updated_at)}`);
+  if (body.rider?.due_day !== undefined || body.automatic_billing !== undefined || body.billing_days_before !== undefined) {
+    lines.push('', '*Vencimento/faturamento alterado: confira as próximas parcelas em `get_contract_usage` (a prévia é `preview_contract_billing`).*');
+  }
   lines.push('', '*Cada campo alterado grava uma linha no histórico do contrato (`get_contract_history`, descrição com prefixo "[API]").*');
   return lines.join('\n');
 }
@@ -220,18 +362,23 @@ function formatUpdated(contractId, body, data) {
 async function execute(args, { api }) {
   const contract_id = requirePositiveIdField(args, 'contract_id');
   const body = buildBody(args);
+  const riderResult = buildRider(args.rider);
+  if (riderResult.error) return invalid(contract_id, riderResult.error);
+  if (riderResult.rider) body.rider = riderResult.rider;
 
   const invalidResponse = validateBody(contract_id, body);
   if (invalidResponse) return invalidResponse;
 
   try {
+    // Escopo de cobranca (rider/faturamento): le o estado anterior so para ecoar "antes".
+    const previous = touchesBilling(body) ? await fetchPrevious(api, contract_id) : null;
     const response = await api.updateContract(contract_id, body);
     if (response.error) return apiErrorResult(contract_id, response);
-    return textResponse(formatUpdated(contract_id, body, response.data));
+    return textResponse(formatUpdated(contract_id, body, response.data, previous));
   } catch (error) {
     return toolErrorResponse(`Erro ao atualizar contrato #${contract_id}`, error);
   }
 }
 
 // Validação lançada antes do try volta como "Problema / Como resolver" (não como erro de protocolo).
-module.exports = { name: schema.name, schema, execute: withValidationResponse('Erro ao atualizar contrato', execute), UPDATABLE_FIELDS };
+module.exports = { name: schema.name, schema, execute: withValidationResponse('Erro ao atualizar contrato', execute), UPDATABLE_FIELDS, RIDER_FIELDS };
