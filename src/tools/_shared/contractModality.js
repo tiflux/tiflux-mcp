@@ -86,7 +86,32 @@ function closingPeriodLabel(months) {
   return CLOSING_PERIOD_MONTHS_LABELS[months] || `${months} meses`;
 }
 
+// `modality` do pendente (GET /reports/billings/pending) vem como INTEIRO do enum da
+// API (0 Livre ... 6 Horas cumulativas), nao no texto em ingles dos outros endpoints.
+// Reaproveita MODALITY_LABELS (sem tabela paralela de rotulos); desconhecido sai cru.
+const MODALITY_CODE_KEYS = {
+  0: 'Free',
+  1: 'Credit',
+  2: 'Shared',
+  3: 'Hours',
+  4: 'Saas/Product',
+  5: 'Per ticket',
+  6: 'Cumulative Hours'
+};
+
+function modalityLabelByCode(code) {
+  if (code === null || code === undefined || code === '') return '—';
+  const key = Object.hasOwn(MODALITY_CODE_KEYS, code) ? MODALITY_CODE_KEYS[code] : undefined;
+  return key ? MODALITY_LABELS[key] : String(code);
+}
+
+// `period` do pendente vem em MESES (1/2/3/6/12): mesmo mapa de closingPeriodLabel.
+function periodLabelByMonths(months) {
+  return closingPeriodLabel(months);
+}
+
 module.exports = {
+  modalityLabelByCode, periodLabelByMonths,
   MODALITY_LABELS, modalityLabel,
   PERIOD_LABELS, periodLabel,
   BILLING_LABELS, billingLabel,

@@ -93,14 +93,26 @@ function unexpectedPayloadResponse(what, missing, existsHint) {
 
 /**
  * Desconto do aditivo: R$ quando discount_type "currency", % quando
- * "percentage" (enum real do model `contract_rider.rb`: `currency: 0,
- * percentage: 1` — A4/H1); "percent" continua aceito por seguranca (valor que
- * nunca existiu no enum, mas a fixture antiga usava). Cru nos demais casos.
+ * "percentage" (valores que a API devolve); "percent" continua aceito por
+ * seguranca (a fixture antiga usava). Cru nos demais casos.
+ *
+ * O percentual chega como FRACAO (`0.1` = 10%; a API recusa percentual > 1) e
+ * sai multiplicado por 100, com virgula decimal (`0.125` → `12,5%`). Protecao:
+ * valor > 1 nao e fracao valida — e tratado como percentual ja pronto (`15` →
+ * `15%`, nunca `1500%`), cobrindo registro antigo ou endpoint que devolva o
+ * numero cheio. Aceita numero e string numerica; valor nao numerico (`"--"`
+ * mascarado sem "Visualizar valores dos tickets") sai cru, sem `%`.
  */
 function discountCell(discount_type, discount_value) {
   if (discount_value === null || discount_value === undefined) return '—';
   if (discount_type === 'currency') return currencyBRL(discount_value);
-  if (discount_type === 'percentage' || discount_type === 'percent') return `${discount_value}%`;
+  if (discount_type === 'percentage' || discount_type === 'percent') {
+    const fraction = typeof discount_value === 'string' && discount_value.trim() === '' ? Number.NaN : Number(discount_value);
+    if (!Number.isFinite(fraction)) return String(discount_value);
+    // toFixed(4) absorve ruido de ponto flutuante (0.07 * 100 = 7.000000000000001)
+    const percent = fraction > 1 ? fraction : Number((fraction * 100).toFixed(4));
+    return `${String(percent).replace('.', ',')}%`;
+  }
   return String(discount_value);
 }
 

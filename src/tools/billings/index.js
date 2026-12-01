@@ -5,7 +5,9 @@
 const TiFluxAPI = require('../../api/tiflux-api');
 
 const slices = [
-  require('./getBillingsHistory')
+  require('./getBillingsHistory'),
+  require('./listBillingCycles'),
+  require('./listPendingBillings')
 ];
 
 class BillingTools {

@@ -1013,6 +1013,7 @@ class TiFluxAPI {
    *   - billing_start_date, billing_end_date (par obrigatorio em conjunto)
    *   - due_start_date, due_end_date (par obrigatorio em conjunto)
    *   - client_id, nfe_number, ticket_number
+   *   - contract_id, contract_group_id (faturas que cobraram o contrato/grupo)
    *   - _type (billed|reversed|paid)
    *   - limit (default 20, max 200), offset (default 1, min 1)
    *
@@ -1022,13 +1023,7 @@ class TiFluxAPI {
    * @param {object} filters
    */
   async getBillingsHistory(filters = {}) {
-    const params = new URLSearchParams();
-
-    const limit = Math.min(200, Math.max(1, parseInt(filters.limit) || 20));
-    const offset = Math.max(1, parseInt(filters.offset) || 1);
-
-    params.append('limit', limit);
-    params.append('offset', offset);
+    const params = this._billingPageParams(filters);
 
     if (filters.billing_start_date != null) params.append('billing_start_date', filters.billing_start_date);
     if (filters.billing_end_date != null) params.append('billing_end_date', filters.billing_end_date);
@@ -1037,14 +1032,61 @@ class TiFluxAPI {
     if (filters.client_id != null) params.append('client_id', filters.client_id);
     if (filters.nfe_number != null) params.append('nfe_number', filters.nfe_number);
     if (filters.ticket_number != null) params.append('ticket_number', filters.ticket_number);
+    if (filters.contract_id != null) params.append('contract_id', filters.contract_id);
+    if (filters.contract_group_id != null) params.append('contract_group_id', filters.contract_group_id);
     if (filters._type != null) params.append('_type', filters._type);
 
-    const response = await this.makeRequest(`/reports/billings/history?${params.toString()}`);
+    return this._withTotalItems(await this.makeRequest(`/reports/billings/history?${params.toString()}`));
+  }
 
+  /**
+   * Retorna as parcelas (ciclos) de contratos e grupos (GET /reports/billings/cycles).
+   * So transporte (guardrail BE-003): validacao de par de datas e traducao type→_type ficam no slice.
+   *
+   * Filtros: contract_id, contract_group_id, client_id, billing_start_date + billing_end_date,
+   * _type (billed|pending), limit (default 20, max 200), offset (default 1, min 1).
+   *
+   * @param {object} filters
+   */
+  async getBillingCycles(filters = {}) {
+    const params = this._billingPageParams(filters);
+    for (const key of ['contract_id', 'contract_group_id', 'client_id', 'billing_start_date', 'billing_end_date', '_type']) {
+      if (filters[key] != null) params.append(key, filters[key]);
+    }
+    return this._withTotalItems(await this.makeRequest(`/reports/billings/cycles?${params.toString()}`));
+  }
+
+  /**
+   * Retorna as parcelas ainda nao faturadas (GET /reports/billings/pending).
+   * So transporte (guardrail BE-003).
+   *
+   * Filtros: date, date_type (base|due), client_id, contract_id, contract_group_id,
+   * limit (default 20, max 200), offset (default 1, min 1).
+   *
+   * @param {object} filters
+   */
+  async getPendingBillings(filters = {}) {
+    const params = this._billingPageParams(filters);
+    for (const key of ['date', 'date_type', 'client_id', 'contract_id', 'contract_group_id']) {
+      if (filters[key] != null) params.append(key, filters[key]);
+    }
+    return this._withTotalItems(await this.makeRequest(`/reports/billings/pending?${params.toString()}`));
+  }
+
+  /** limit/offset clampados (limit 1..200, offset >= 1) dos relatorios de faturamento. */
+  _billingPageParams(filters) {
+    const params = new URLSearchParams();
+    params.append('limit', Math.min(200, Math.max(1, Number.parseInt(filters.limit) || 20)));
+    params.append('offset', Math.max(1, Number.parseInt(filters.offset) || 1));
+    return params;
+  }
+
+  /** Copia o header X-Total-Items para `response.total` (relatorios de faturamento). */
+  _withTotalItems(response) {
     // Node http/https sempre minusculam os nomes de header em res.headers,
     // por isso a busca e apenas por 'x-total-items' (sem fallback maiusculo).
     if (response && !response.error && response.headers) {
-      const total = parseInt(response.headers['x-total-items'], 10);
+      const total = Number.parseInt(response.headers['x-total-items'], 10);
       if (!Number.isNaN(total)) response.total = total;
     }
 

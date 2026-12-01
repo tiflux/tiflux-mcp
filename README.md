@@ -158,7 +158,7 @@ Qualquer cliente MCP funciona com o servidor hospedado:
 - **Recursos (Equipamentos)**: listar, criar e atualizar equipamentos/ativos de clientes; inventário de hardware resumido na listagem (CPU, RAM com slots ocupados/total, discos, antivírus, Windows Update, com alertas ⚠️) via `include_technical_info`; exibir detalhes completos de hardware e inventário de um recurso individual (processador, memória com velocidade, slots livres e cada pente — capacidade, velocidade, fabricante, part number —, discos, rede, SO, fabricante, campos personalizados) via `get_equipment`; consultar softwares instalados (inventário via agente); explorar grupos e tipos de recursos para montar fluxos de inventário de TI via IA
 - **Pré-Tickets**: listar e criar pré-tickets (solicitações em estágio pré-triagem, ainda não convertidas em tickets), com suporte a anexos (até 10 arquivos de 25MB cada)
 - **Templates de Mensagem**: listar templates HSM aprovados para WhatsApp via Gupshup (`list_gupshup_templates`) e WhatsApp Cloud/Meta (`list_whatsapp_cloud_templates`), para alimentar o fluxo de `send_message` com `template_id`
-- **Faturamentos**: consultar o histórico de faturamentos da organização com filtros por período de emissão, vencimento, cliente (por ID ou nome), NFe, ticket e situação (`get_billings_history`); exige permissão "Faturar serviços avulsos e contratos" e licença Tickets
+- **Faturamentos**: consultar o histórico de faturamentos da organização com filtros por período de emissão, vencimento, cliente (por ID ou nome), NFe, ticket, contrato ou grupo e situação, com a coluna dos contratos cobrados em cada fatura (`get_billings_history`); listar as parcelas (ciclos) de contratos e grupos e quais já foram cobradas (`list_billing_cycles`); e ver as parcelas de contrato ainda não faturadas, com o valor calculado (`list_pending_billings`, que não é o total a faturar da organização: avulsos, extras e deslocamentos ficam de fora); as três exigem permissão "Faturar serviços avulsos e contratos" e licença Tickets
 - **Catálogo de serviços (CRUD)**: criar, listar, atualizar e remover catálogos, áreas e itens de catálogo nos três níveis da hierarquia (catálogo → área → item); remoção em cascata com contagem pre-flight informativa (não é gate: não há confirmação nem dry-run); resolução automática de nome em todos os níveis (`services_catalog_name`, `area_name`); requer role `service_catalogs_manage`
 - **Estrutura da organização (somente leitura)**: consultar grupos de atendentes (mesas, clientes e usuários vinculados, expedientes e departamentos) e grupos de permissões (permissões concedidas, usuários membros com filtro por e-mail, e grupos de atendentes vinculados); requer as permissões "Gerenciar mesas de serviços" e "Gerenciar grupos de permissão"
 
@@ -202,7 +202,7 @@ agregue sem precisar converter string antes de calcular:
 
 Ferramentas com saída tabular dedicada em `compact`: `get_ticket`, `list_tickets` (lista e
 `group_by`), `get_tickets_comparison`, `get_ticket_stages_slas`, `list_appointments_global`,
-`list_appointments_report`, `get_billings_history`, `get_tickets_feedback_report` e
+`list_appointments_report`, `get_billings_history`, `list_billing_cycles`, `list_pending_billings`, `get_tickets_feedback_report` e
 `get_chats_feedback_report`.
 
 Em `list_tickets`, a linha `compact` de cada ticket traz cliente, mesa, status, estágio,
@@ -240,7 +240,7 @@ Clientes MCP (Claude Code, claude.ai) recusam resultados de ferramenta acima de 
 
 | Limite | Quando vale | O que acontece |
 |--------|-------------|----------------|
-| **`compact` automático** | Página com **mais de 50 itens retornados** e **sem verbosidade explícita** (nem header `x-tiflux-verbosity`, nem env `TIFLUX_MCP_VERBOSITY`). Conta o que a API devolveu, não o `limit` pedido: `limit: 100` que devolve 9 itens segue `rich`, sem aviso | A resposta sai em `compact`, com a linha final `(formato compacto aplicado automaticamente pelo volume; envie x-tiflux-verbosity: rich (ou TIFLUX_MCP_VERBOSITY=rich no SDK) para forçar o formato completo)`. Vale para `list_tickets` (fora `group_by`: `day`/`week`/`month`/`desk` nunca trocam de formato; as agregações por dimensão e por período × responsável trocam para `compact`, com a mesma linha de aviso, só quando o `rich` passaria do teto de ~40k — ver "Response ceiling" em `list_tickets`), `list_appointments`, `list_appointments_global`, `get_billings_history`, `list_ticket_extra_values`, `list_ticket_internal_costs`, `list_ticket_shift_entries` e a lista (`include_list`) de `get_tickets_feedback_report`/`get_chats_feedback_report`. Não vale para `list_chat_messages`, `list_inbox_chats`, `list_my_chats`, `list_in_attendance_chats`, `list_archived_chats` nem `get_ticket_histories`: o formato deles não muda com a verbosidade, então seguem no formato de sempre (sem a linha de aviso), só com o teto de ~40k. |
+| **`compact` automático** | Página com **mais de 50 itens retornados** e **sem verbosidade explícita** (nem header `x-tiflux-verbosity`, nem env `TIFLUX_MCP_VERBOSITY`). Conta o que a API devolveu, não o `limit` pedido: `limit: 100` que devolve 9 itens segue `rich`, sem aviso | A resposta sai em `compact`, com a linha final `(formato compacto aplicado automaticamente pelo volume; envie x-tiflux-verbosity: rich (ou TIFLUX_MCP_VERBOSITY=rich no SDK) para forçar o formato completo)`. Vale para `list_tickets` (fora `group_by`: `day`/`week`/`month`/`desk` nunca trocam de formato; as agregações por dimensão e por período × responsável trocam para `compact`, com a mesma linha de aviso, só quando o `rich` passaria do teto de ~40k — ver "Response ceiling" em `list_tickets`), `list_appointments`, `list_appointments_global`, `get_billings_history`, `list_billing_cycles`, `list_pending_billings`, `list_ticket_extra_values`, `list_ticket_internal_costs`, `list_ticket_shift_entries` e a lista (`include_list`) de `get_tickets_feedback_report`/`get_chats_feedback_report`. Não vale para `list_chat_messages`, `list_inbox_chats`, `list_my_chats`, `list_in_attendance_chats`, `list_archived_chats` nem `get_ticket_histories`: o formato deles não muda com a verbosidade, então seguem no formato de sempre (sem a linha de aviso), só com o teto de ~40k. |
 | **Teto de ~40k caracteres** | As mesmas listagens, em qualquer modo | A lista é cortada no fim de um item e a linha de corte substitui o bloco de paginação, com o `offset`/`limit` exatos para continuar (ver [Dicas](#dicas-para-reduzir-consumo-de-tokens)). |
 | **Rede global de ~60k caracteres** | Qualquer ferramenta | O texto é cortado no último parágrafo que cabe, com o aviso `…resposta cortada em ~60k caracteres — reduza limit ou refine o recorte.` (`isError` não muda). |
 
@@ -254,7 +254,7 @@ Ao construir aplicações que chamam este servidor MCP programaticamente, o cust
 - **Passe IDs quando já os tiver.** Toda ferramenta que aceita um parâmetro `_name` para auto-resolução (ex.: `desk_name`, `stage_name`, `entity_field_name`) fará uma ou mais chamadas extras à API para resolver o nome. Se você guardou o ID de uma chamada anterior, passe-o diretamente (ex.: `desk_id`, `stage_id`, `entity_field_id`) — é sempre mais rápido e barato.
 - **Use verbosidade `compact`** via `TIFLUX_MCP_VERBOSITY=compact` (SDK) ou header `x-tiflux-verbosity: compact` (Server). A redução varia por família de ferramenta: ~65% em `list_tickets`, e de 20% a 62% nas ferramentas de análise. Para perguntas analíticas o ganho não é só de tamanho: com datas em ISO, durações em minutos e valores decimais, o modelo agrega direto em vez de converter texto antes de calcular.
 - **Pagine deliberadamente.** `list_tickets` com um intervalo de datas amplo em uma mesa movimentada pode retornar centenas de itens. Passe `limit` e `offset` intencionalmente — quando uma página cheia retorna, o modo compact acrescenta uma dica de próxima página (`→ offset: N`) para o modelo saber que pode haver mais a buscar.
-- **Linha de corte: continue com o `offset`/`limit` que ela sugere.** As listagens pesadas (`list_tickets`, `list_appointments`, `list_appointments_global`, `get_billings_history`, `list_chat_messages`, `list_inbox_chats`, `list_my_chats`, `list_in_attendance_chats`, `list_archived_chats`, `get_ticket_histories`, `list_ticket_extra_values`, `list_ticket_internal_costs`, `list_ticket_shift_entries` e a lista de `get_tickets_feedback_report`/`get_chats_feedback_report`) limitam a resposta a ~40k caracteres e cortam sempre no fim de um item. Quando cortam, a linha de corte substitui o bloco de paginação:
+- **Linha de corte: continue com o `offset`/`limit` que ela sugere.** As listagens pesadas (`list_tickets`, `list_appointments`, `list_appointments_global`, `get_billings_history`, `list_billing_cycles`, `list_pending_billings`, `list_chat_messages`, `list_inbox_chats`, `list_my_chats`, `list_in_attendance_chats`, `list_archived_chats`, `get_ticket_histories`, `list_ticket_extra_values`, `list_ticket_internal_costs`, `list_ticket_shift_entries` e a lista de `get_tickets_feedback_report`/`get_chats_feedback_report`) limitam a resposta a ~40k caracteres e cortam sempre no fim de um item. Quando cortam, a linha de corte substitui o bloco de paginação:
   - `rich`: `✂️ Mostrando 98 dos 200 tickets desta página (total 1305) — resposta limitada a ~40k caracteres. Para continuar: offset 2, limit 98`
   - `compact`: `[cortado: 98/200 nesta pág (total 1305) — offset 2 limit 98]`
 
@@ -3388,7 +3388,7 @@ Get the detail of a contract group (Shared modality) by ID: name, client, contra
 **Parameters:**
 - `contract_group_id` (number, required): ID of the contract group (obtained from a `· grupo` row in `list_contracts`). Must be a positive integer.
 
-**Returns (rich):** header with name and `#id`; client (name + id); contract type (name + id); status; expiration; duration; automatic renewal; billing; consumption reminder; last rider section (number, release, due day, monthly value, tax, discount — in `R$` when `discount_type: "currency"`, in `%` when `"percentage"` (or the legacy `"percent"`), raw otherwise — and description); `**Contratos do grupo (N)**` list with `#id name` per member, with a ` (não permite apontar)` suffix on members whose "Permitir apontar" is off (the flag is per member; the group has none of its own) (cut with a "+N membros não exibidos" notice if the group has too many members); technical observations (truncated at 800 chars).
+**Returns (rich):** header with name and `#id`; client (name + id); contract type (name + id); status; expiration; duration; automatic renewal; billing; consumption reminder; last rider section (number, release, due day, monthly value, tax, discount — in `R$` when `discount_type: "currency"`, in `%` when `"percentage"` (or the legacy `"percent"`; the API sends it as a fraction, `0.1` → `10%`, `0.125` → `12,5%`; a masked `"--"` stays as is), raw otherwise — and description); `**Contratos do grupo (N)**` list with `#id name` per member, with a ` (não permite apontar)` suffix on members whose "Permitir apontar" is off (the flag is per member; the group has none of its own) (cut with a "+N membros não exibidos" notice if the group has too many members); technical observations (truncated at 800 chars).
 
 **Returns (compact):** header, client, status, monthly value, and members on a single line (`#1 nome; #2 nome (não permite apontar); ...`), plus the counts line (`Deslocamentos: N · Anexos: N · Avisos: N`). Consumption reminder and technical observations are omitted in compact mode.
 
@@ -3420,7 +3420,7 @@ Get the detail of an individual contract (not Shared modality) by ID: name, clie
 **Parameters:**
 - `contract_id` (number, required): ID of the contract (from a `list_contracts` row without the `· grupo` suffix). Must be a positive integer.
 
-**Returns (rich):** header with name and `#id`; client (name + id); contract type (name + id + modality); status (with extra flags in parentheses when `billed`/`has_appointments`/`readjust` are true); expiration; duration; automatic renewal; `**Permite apontar:** Sim/Não` (`—` when the API doesn't send `allow_appointment`; with `Não`, the contract's riders disappear from `get_ticket_service_types` and `create_appointment` is refused — turn it back on with `update_contract`); permits appointments pending readjustment; billing; consumption reminder; created/updated timestamps; last rider section (number, release, due day, monthly value, discount — `R$` for `discount_type: "currency"`, `%` for `"percentage"` (or the legacy `"percent"`), raw otherwise — start date, cancellation date when cancelled, periodicity, billing timing, closing period, per-modality fields listed above, description, who created the rider, and an item list when the rider has `items`); technical observations (truncated at 800 chars).
+**Returns (rich):** header with name and `#id`; client (name + id); contract type (name + id + modality); status (with extra flags in parentheses when `billed`/`has_appointments`/`readjust` are true); expiration; duration; automatic renewal; `**Permite apontar:** Sim/Não` (`—` when the API doesn't send `allow_appointment`; with `Não`, the contract's riders disappear from `get_ticket_service_types` and `create_appointment` is refused — turn it back on with `update_contract`); permits appointments pending readjustment; billing; consumption reminder; created/updated timestamps; last rider section (number, release, due day, monthly value, discount — `R$` for `discount_type: "currency"`, `%` for `"percentage"` (or the legacy `"percent"`; the API sends it as a fraction, `0.1` → `10%`; a masked `"--"` stays as is), raw otherwise — start date, cancellation date when cancelled, periodicity, billing timing, closing period, per-modality fields listed above, description, who created the rider, and an item list when the rider has `items`); technical observations (truncated at 800 chars).
 
 **Returns (compact):** header, client, status, and monthly value on a single line (with a ` · não permite apontar` suffix only when `allow_appointment` is `false`), plus the counts line of the registration data.
 
@@ -4445,7 +4445,7 @@ Both apply the same 0/1/N behavior: 0 matches → error; 1 match → resolved; N
 ---
 
 ### get_billings_history
-Returns the organization's billing history. Filters are all optional: billing period (`billing_start_date` + `billing_end_date`, mandatory in pair), due date period (`due_start_date` + `due_end_date`, mandatory in pair), client by ID (`client_id`) or name with fuzzy resolver (`client_name`), NFe number (`nfe_number`), ticket number (`ticket_number`), and billing status (`type`). The response has 7 fields per billing (ID, Client, Billing date, Due date, NFe, Status and Value) — a markdown table in `rich`, `|`-delimited rows (with a header line) in `compact` — plus the sum of `real_value` on the page EXCLUDING reversals (`reversal: true`), with a note of what was excluded. The endpoint returns only the record count (`X-Total-Items`), never a value total for the filter. If the page exceeds ~40k characters it is cut at a row boundary with the exact `offset`/`limit` to continue, and the page sum then covers only the rows shown (so continuation sums add up without double counting).
+Returns the organization's billing history. Filters are all optional: billing period (`billing_start_date` + `billing_end_date`, mandatory in pair), due date period (`due_start_date` + `due_end_date`, mandatory in pair), client by ID (`client_id`) or name with fuzzy resolver (`client_name`), NFe number (`nfe_number`), ticket number (`ticket_number`), contract (`contract_id`) or contract group (`contract_group_id`, never both) and billing status (`type`). The response has 8 fields per billing (ID, Client, Billing date, Due date, NFe, Status, Value and Contracts — the contracts the billing charged) — a markdown table in `rich`, `|`-delimited rows (with a header line) in `compact` — plus the sum of `real_value` on the page EXCLUDING reversals (`reversal: true`), with a note of what was excluded. The endpoint returns only the record count (`X-Total-Items`), never a value total for the filter. If the page exceeds ~40k characters it is cut at a row boundary with the exact `offset`/`limit` to continue, and the page sum then covers only the rows shown (so continuation sums add up without double counting).
 
 **Permissions:** Requires "Faturar serviços avulsos e contratos" + Tickets license. Returns **403** for users without billing permission.
 
@@ -4461,11 +4461,15 @@ Returns the organization's billing history. Filters are all optional: billing pe
 | `client_name` | string | no | — | Client name (partial or exact) for fuzzy auto-resolution. Ignored when `client_id` is provided. |
 | `nfe_number` | number | no | — | Filter by NFe number. |
 | `ticket_number` | number | no | — | Filter by ticket number associated with the billing. |
+| `contract_id` | number | no | — | Only billings that charged this contract. Cannot be combined with `contract_group_id` (local error). Find IDs with `list_contracts`. |
+| `contract_group_id` | number | no | — | Only billings that charged this contract group. Cannot be combined with `contract_id`. |
 | `type` | string | no | — | Billing status: `billed`, `reversed`, or `paid`. Omit for all statuses. |
 | `offset` | number | no | 1 | Page number. |
 | `limit` | number | no | 20 | Results per page (max 200). |
 
-**Returns:** Markdown table with 7 columns — ID, Cliente, Data faturamento, Vencimento, NFe, Situação, Valor — plus a page sum row (`Soma desta página (sem estornos)`) and pagination footer. Situação is derived: `reversal=true` → Estornado; `paid=true` → Pago; both false → Faturado. Monetary values formatted as `R$ X.XXX,XX`.
+**Returns:** Markdown table with 8 columns — ID, Cliente, Data faturamento, Vencimento, NFe, Situação, Valor, Contratos — plus a page sum row (`Soma desta página (sem estornos)`) and pagination footer. Situação is derived: `reversal=true` → Estornado; `paid=true` → Pago; both false → Faturado. Monetary values formatted as `R$ X.XXX,XX`. The **Contratos** column lists `#id name` separated by `; ` (up to 3, then `+N`), with ` · grupo` for a contract group, and `—` for a billing with no contract (only one-off values). In `compact` it is the `contratos` field with IDs only (`#8;#12g`, `g` = group).
+
+> **Contracts:** one billing can charge several contracts; a group billing lists the group, not its members; filtering by a **member** contract can come back empty (live check on 2026-12-01: a group member returned no billings although the group has some) — use `contract_group_id` for the group's billings (the `Contratos` column of a group billing lists the group and the contracts it charged). With `contract_id`/`contract_group_id` the page sum is the sum of the **billings** that charged the contract, not the contract's share of a multi-contract billing (a note says so). A page past the end (`X-Total-Items` > 0 but no rows) is reported as such, not as "no billings". A `403` distinguishes `40301` (missing permission) from `40304` (no Tickets license).
 
 > **Page sum semantics:** `Soma desta página (sem estornos)` adds up `real_value` for the rows on the current page **excluding reversed billings** (`reversal=true`). A reversal is an in-place `UPDATE` on the billing record — the API returns its `real_value` as a **positive** number and there is no offsetting entry, so summing it would inflate the total and subtracting it would double-count (the reversed work can later be re-billed under a new `billing_id`). The product convention (internal report and native screen) is to **filter, not subtract**. When the page contains reversals, a note lists how many were excluded and their summed value. Note: `type: "paid"` does **not** exclude reversals (it filters by financial-integration status only) — use `type: "billed"` for a set with no reversals. The endpoint returns no monetary total for the filter, only the record count via the `X-Total-Items` header.
 
@@ -4482,12 +4486,83 @@ Returns the organization's billing history. Filters are all optional: billing pe
 ```
 **Faturamentos (1)**
 
-| ID | Cliente | Data faturamento | Vencimento | NFe | Situação | Valor |
-|---|---|---|---|---|---|---|
-| 2 | Zemlak-Cremin | 2024-10-10 | 2024-10-15 | 4310034 | Faturado | R$ 755,90 |
+| ID | Cliente | Data faturamento | Vencimento | NFe | Situação | Valor | Contratos |
+|---|---|---|---|---|---|---|---|
+| 2 | Zemlak-Cremin | 2024-10-10 | 2024-10-15 | 4310034 | Faturado | R$ 755,90 | #8 Contrato de horas acumuladas |
 
 **Soma desta página (sem estornos):** R$ 755,90
 ```
+
+---
+
+### list_billing_cycles
+Lists the installments (cycles) of contracts and contract groups: billing date, due date, contract (or group), rider (`#contract_rider_id`), whether it closes the cycle, whether it charges only the surplus, and the status (`Faturada #billing_id` or `Pendente`) with the contract value and surplus. Ordered by billing date. Use it to answer "which installments does this contract have and which were already charged". It does not return the rider number or the reference month, only the rider ID. For the effect of changing due date or automatic billing on future installments, use `preview_contract_billing`.
+
+**Permissions:** Requires "Faturar serviços avulsos e contratos" + Tickets license (`403` code `40301` without the permission, `40304` without the license — the messages are distinct).
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `contract_id` | number | no | — | Contract ID. Cannot be combined with `contract_group_id`. A **member** of a contract group has no installments of its own (they belong to the group): use `contract_group_id`. |
+| `contract_group_id` | number | no | — | Contract group ID. Cannot be combined with `contract_id`. |
+| `client_id` | number | no | — | Client ID. Takes precedence over `client_name`. |
+| `client_name` | string | no | — | Client name (partial or exact) for fuzzy auto-resolution. |
+| `billing_start_date` | string | no (pair) | — | Start of the installments' billing period (`YYYY-MM-DD`). Must be used with `billing_end_date`. |
+| `billing_end_date` | string | no (pair) | — | End of the period (`YYYY-MM-DD`, ≥ start). Must be used with `billing_start_date`. |
+| `type` | string | no | — | `billed` = already charged; `pending` = no billing yet (includes automatic-billing contracts). Sent to the API as `_type`. |
+| `offset` | number | no | 1 | Page number. |
+| `limit` | number | no | 20 | Results per page (max 200). |
+
+**Returns:** `rich` table — ID, Faturamento, Vencimento, Contrato (`#id name`, ` · grupo` for a group), Aditivo, Fechamento (Sim/Não), Só excedente, Situação, Valor do contrato, Excedente — and pagination footer. `compact` (`id|fat|venc|contrato|sit|valor|exc`, contract as `#51` / `#9g`) is applied automatically above 50 rows. Over ~40k characters the list is cut at a row boundary with the exact `offset`/`limit` to continue.
+
+> **Values exist only after billing:** `Valor do contrato` and `Excedente` are recorded when the installment is billed. A pending installment shows `—` (it is not zero); for the expected value use `list_pending_billings`. An empty list is not proof the contract does not exist: a member of a group, or a contract of another organization, returns empty (not 404); the message points to `contract_group_id`. A page past the end is reported with the last page number.
+
+**Example:**
+```json
+{ "contract_group_id": 4, "type": "pending", "billing_start_date": "2026-01-01", "billing_end_date": "2026-03-31" }
+```
+
+**Example response:**
+```
+**Ciclos de faturamento (2)**
+
+| ID | Faturamento | Vencimento | Contrato | Aditivo | Fechamento | Só excedente | Situação | Valor do contrato | Excedente |
+|---|---|---|---|---|---|---|---|---|---|
+| 2313 | 2026-02-01 | 2026-02-10 | #51 Contrato faturado A | #77 | Não | — | Faturada #3 | R$ 5.000,00 | R$ 0,00 |
+| 2314 | 2026-03-01 | 2026-03-10 | #51 Contrato faturado A | #77 | Não | — | Pendente | — | — |
+
+_Valor do contrato e excedente só existem depois de faturar: parcela pendente mostra — (não é zero). Para o valor previsto, use list_pending_billings._
+```
+
+---
+
+### list_pending_billings
+Lists the contract and contract-group installments not yet billed, with the calculated value. **This is not the organization's total to bill:** it does **not** include one-off values, extras and travel shifts ("deslocamentos"), contracts with automatic billing, clients in a batch billing running right now, or the own installments of a contract that is a group member (they belong to the group). The portal's "Faturamentos pendentes" report includes one-off values by default and only matches this list when you select just "Mostrar: Contratos"; it also hides zero-value rows by default, which appear here as `R$ 0,00` (the tool follows the API). Every response (rich, compact, empty or cut) opens with a fixed block, **"O que este relatório considera"**, saying exactly this, before the table. For all installments without a billing (automatic ones included) use `list_billing_cycles` with `type: pending`; for the extras of a ticket, `list_ticket_extra_values`.
+
+**Permissions:** Requires "Faturar serviços avulsos e contratos" + Tickets license (`40301` × `40304` distinct). Values are never masked in this report.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `date` | string | no | today | Base date (`YYYY-MM-DD`): installments pending up to it. A malformed date goes to the API and comes back as `422` with the field. |
+| `date_type` | string | no | `base` | `base` = compares the billing date (an anticipated rider's installment enters when its billing date is up to **1 month after** `date`, so a future-dated row is expected); `due` = compares the due date. Switching `base` ↔ `due` can make rows disappear (not an error). Validated locally. |
+| `client_id` | number | no | — | Client ID. Takes precedence over `client_name`. With consolidated billing, the child's or the parent's ID matches the same installments. |
+| `client_name` | string | no | — | Client name (partial or exact) for fuzzy auto-resolution. |
+| `contract_id` | number | no | — | Contract ID. Cannot be combined with `contract_group_id` (local error: the API would silently return `[]`). A group member returns empty. |
+| `contract_group_id` | number | no | — | Contract group ID. Cannot be combined with `contract_id`. |
+| `offset` | number | no | 1 | Page number. |
+| `limit` | number | no | 20 | Results per page (max 200). |
+
+**Returns:** the scope block, then a `rich` table — Cliente, Contrato (`#id name`, ` · grupo`), Modalidade, Ciclo, Faturamento, Vencimento, Fechamento, Só excedente, Valor do contrato, **Valor fixo mensal**, Excedente, Desconto (`R$` or `%`; a percentage arrives as a fraction, `0.1` → `10%`; a value above 1 is shown as an already-formed percentage, `15` → `15%`) and Valor total (after discount) — and the footer **`Soma desta página: R$ X (parcelas A–B de M; página P de N)`**. That sum covers **only the rows of the page** (it is not the pending total; when there are more pages the footer says `não é o total pendente; há mais N−P página(s)`, and when the API sends no valid item count on a full page or a page after the first it says `não é o total pendente; total de páginas desconhecido`), and ordering is not global (contracts first, then groups). When the client is in consolidated billing, the row shows the client that receives the charge (the parent). `compact` is applied automatically above 50 rows; over ~40k characters the list is cut at a row boundary (the sum then covers only the rows shown, and the scope block is never cut).
+
+**Example:**
+```json
+{ "date": "2026-06-30", "date_type": "base", "client_id": 23 }
+```
+
+---
 
 ## Services Catalogs Tools
 
@@ -5022,7 +5097,9 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /contracts/{id}/usage` - Consumption and balance per billing cycle of an individual contract (`get_contract_usage`, new 2026-10-06). Up to 3 cycles, most recent first, up to an optional `base_date`. No group-level equivalent in the API v2. Requires "Visualizar contratos" (atendente) or "Visualizar contrato" (usuário-cliente) permission + Tickets License.
 - `GET /reports/feedbacks/chats` - Chats satisfaction/feedback report (`get_chats_feedback_report`). Returns `summary` (rating_average, chats_evaluated, chats_finished, clients_evaluated, answers_percentage); optional `chats_list` with `chats_list=true`. Requires administrator/reports permission (403 for non-admin).
 - `GET /reports/feedbacks/tickets` - Tickets satisfaction/feedback report (`get_tickets_feedback_report`). Same structure as chats; list items use `tickets_list=true`, `rating` (integer), `revised_in_time` (timestamp), `comments` (plural, may be `""`), `desk_id`/`desk_name`, `ticket_number`/`ticket_title` (the item `id` is the evaluation id, not the ticket number). Filters: `client_ids`, `responsible_ids`, `desk_ids` (`department_ids` → 400; desk without access → 403 `40302`). Requires administrator/reports permission (403 for non-admin).
-- `GET /reports/billings/history` - Billing history report (`get_billings_history`). Returns paginated array of billing records with `billing_id`, `billing_date`, `client_id`, `client_name`, `due_date`, `nfe_number`, `paid`, `real_value`, `reversal`. Filters: `billing_start_date`/`billing_end_date` (pair), `due_start_date`/`due_end_date` (pair), `client_id`, `nfe_number`, `ticket_number`, `_type` (billed|reversed|paid). Header `X-Total-Items` for total count. Requires "Faturar serviços avulsos e contratos" permission + Tickets license (403 code `40301` without permission, `40304` without license).
+- `GET /reports/billings/history` - Billing history report (`get_billings_history`). Returns paginated array of billing records with `billing_id`, `billing_date`, `client_id`, `client_name`, `due_date`, `nfe_number`, `paid`, `real_value`, `reversal`, `contracts[]` (`id`, `name`, `kind`). Filters: `billing_start_date`/`billing_end_date` (pair), `due_start_date`/`due_end_date` (pair), `client_id`, `nfe_number`, `ticket_number`, `contract_id`, `contract_group_id`, `_type` (billed|reversed|paid). Header `X-Total-Items` for total count. Requires "Faturar serviços avulsos e contratos" permission + Tickets license (403 code `40301` without permission, `40304` without license).
+- `GET /reports/billings/cycles` - Installments (cycles) of contracts and groups (`list_billing_cycles`). Paginated array with `id`, `billing_date`, `due_date`, `billing_id` (null = pending), `closing_cicle`, `only_surplus`, `contract` (`id`, `name`, `kind`), `contract_rider_id`, `contract_value`/`surplus_value` (null until billed). Filters: `contract_id`, `contract_group_id`, `client_id`, `billing_start_date`/`billing_end_date` (pair), `_type` (billed|pending). Header `X-Total-Items`. Same permission and license as the history (`40301`/`40304`).
+- `GET /reports/billings/pending` - Installments not yet billed, with calculated value (`list_pending_billings`). Paginated array with `kind`, `id` (contract or group), `name`, `client`, `modality` (int), `period` (months), `billing_date`, `due_date`, `closing_cicle`, `only_surplus`, `discount_type`/`discount_value` (percentage as a fraction), `contract_value`, `tax` ("valor fixo mensal"), `surplus_value`, `value`, `value_with_discount`. Filters: `date`, `date_type` (base|due), `client_id`, `contract_id`, `contract_group_id`. Excludes one-off values, extras, travel shifts, automatic-billing contracts and clients in a running batch billing. Header `X-Total-Items`. Same permission and license (`40301`/`40304`).
 - `GET /equipments` - List equipment/resources with optional filters (`list_equipments`). Supports `client_id`, `include_manufacturer`, `include_system`, `include_technical_info` (hardware inventory: processor, memory with `speed`/`slots`/`memories[]`, disks, antivirus, windows_update, etc. — summarized to one line per resource) flags, pagination. Requires "Visualizar recursos" + Tickets License.
 - `GET /equipments/{id}` - Get full details of a single equipment/resource (`get_equipment`). Returns hardware inventory (incl. memory `speed`, `slots` and `memories[]` modules), OS, manufacturer, network, custom fields (optional). Requires "Visualizar recursos" + Tickets License.
 - `POST /equipments` - Create a new equipment/resource (`create_equipment`). Required: `name`, `client_id`, `equipment_type_id`. Optional: `equipment_group_id` (auto-assigned if omitted), `acquisition_date`, `warranty_date`.
