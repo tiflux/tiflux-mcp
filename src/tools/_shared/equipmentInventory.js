@@ -9,7 +9,9 @@
  *   S.M.A.R.T., som e impressoras ficam so no detalhe.
  *
  * Nomes de campo confirmados na API real (ver cabecalho de getEquipment.js):
- * `processor.name`, `memory.total_gb`, `motherboard.{manufacturer,model,bios}`,
+ * `processor.name`, `memory.{total_gb,speed,slots}`,
+ * `memory.memories[].{capacity (bytes),speed,bank_label,manufacturer,part_number}` (Swagger 2026-11-30),
+ * `motherboard.{manufacturer,model,bios}`,
  * `disks[].{name,size_gb,use_percent}`, `disksmart[].{model,status}`, `network[].{name,ipv4,mac}`,
  * `vga[].{name,vram_mb}`, `printer[].{name,port,default}`, `sound[].name`,
  * `antivirus[].{name,up_to_date,active}`, `windows_update.{pending_count,has_critical_pending}`,
@@ -57,10 +59,90 @@ function fullProcessor(eq) {
   return '';
 }
 
+const BYTES_PER_GB = 1024 ** 3;
+
+/**
+ * Bytes → GB para exibicao: inteiro quando exato, senao 1 casa decimal com ponto
+ * (mesmo formato numerico cru que o helper ja usa em `total_gb`/`size_gb`: `2.5`).
+ * @param {number} bytes
+ * @returns {number}
+ */
+function bytesToGb(bytes) {
+  return Number((bytes / BYTES_PER_GB).toFixed(1));
+}
+
+/** Numero finito e > 0: agente manda `0` quando nao sabe a velocidade/capacidade. */
+function hasPositive(v) {
+  return hasNum(v) && v > 0;
+}
+
+/** Teto de slots plausivel: acima disso o valor do agente e lixo (ex.: `1e9`). */
+const MAX_MEMORY_SLOTS = 256;
+
+/** Pentes reportados pelo agente (so objetos). */
+function memoryModules(mem) {
+  return hasArr(mem.memories) ? mem.memories.filter(hasObj) : [];
+}
+
+/** `1 <singular>` / `N <plural>`. */
+function countLabel(n, singular, plural) {
+  return `${n} ${n === 1 ? singular : plural}`;
+}
+
+/**
+ * `slots` utilizavel: inteiro entre a quantidade de pentes reportados e MAX_MEMORY_SLOTS.
+ * Ausente, `0`, fracionario, absurdo ou menor que o numero de pentes (agente
+ * inconsistente) → false, e a contagem de slots e omitida no detalhe e no resumo —
+ * evita "0 slots (2 ocupados)" / "(2/0 slots)" / "2.5 slots".
+ */
+function hasCoherentSlots(mem, modules) {
+  return Number.isInteger(mem.slots) && mem.slots > 0 && mem.slots >= modules.length && mem.slots <= MAX_MEMORY_SLOTS;
+}
+
+/**
+ * `N slots (M ocupados, K livre(s))`. So chamado com pentes reportados (`fullMemory`
+ * cai na saida antiga quando `memories` vem ausente ou `[]`).
+ */
+function slotsLabel(mem, modules) {
+  if (!hasCoherentSlots(mem, modules)) return null;
+  const free = mem.slots - modules.length;
+  const freeLabel = free > 0 ? `, ${countLabel(free, 'livre', 'livres')}` : '';
+  return `${mem.slots} slots (${countLabel(modules.length, 'ocupado', 'ocupados')}${freeLabel})`;
+}
+
+/** Texto livre do agente em uma linha: colapsa quebras/espacos e apara (part_number do SMBIOS vem com espacos no fim). */
+function oneLine(v) {
+  return String(v).replace(/\s+/g, ' ').trim();
+}
+
+function moduleLine(mod, idx) {
+  const label = hasStr(mod.bank_label) ? oneLine(mod.bank_label) : `pente ${idx + 1}`;
+  const parts = [];
+  // Capacidade que arredonda para 0 GB (<= 0, ou unidade errada de agente antigo) e omitida.
+  if (hasNum(mod.capacity) && bytesToGb(mod.capacity) > 0) parts.push(`${bytesToGb(mod.capacity)} GB`);
+  if (hasPositive(mod.speed)) parts.push(`${mod.speed} MHz`);
+  if (hasStr(mod.manufacturer)) parts.push(oneLine(mod.manufacturer));
+  if (hasStr(mod.part_number)) parts.push(oneLine(mod.part_number));
+  return `  • ${label}${parts.length ? ' — ' + parts.join(' · ') : ''}\n`;
+}
+
 // `total_gb` e numero (ex: 12.0) — nao string; nao existe campo `free`.
+// Agente recente manda tambem `speed` (MHz), `slots` e `memories[]` (um por pente).
+// Sem pentes reportados (`memories` ausente ou `[]`) a saida e a antiga, so o total:
+// lista vazia pode ser coleta incompleta, e `N slots` sozinho confunde (decisao do
+// usuario, 2026-12-01).
 function fullMemory(eq) {
-  if (hasObj(eq.memory) && hasNum(eq.memory.total_gb)) return `**Memoria:** ${eq.memory.total_gb} GB\n`;
-  return '';
+  if (!hasObj(eq.memory)) return '';
+  const mem = eq.memory;
+  const modules = memoryModules(mem);
+  if (modules.length === 0) return hasNum(mem.total_gb) ? `**Memoria:** ${mem.total_gb} GB\n` : '';
+  const head = [];
+  if (hasNum(mem.total_gb)) head.push(`${mem.total_gb} GB`);
+  if (hasPositive(mem.speed)) head.push(`${mem.speed} MHz`);
+  const slots = slotsLabel(mem, modules);
+  if (slots) head.push(slots);
+  if (head.length === 0) head.push(countLabel(modules.length, 'pente', 'pentes'));
+  return `**Memoria:** ${head.join(' · ')}\n` + modules.map(moduleLine).join('');
 }
 
 function fullMotherboard(eq) {
@@ -275,10 +357,22 @@ function summaryWindowsUpdate(eq) {
 }
 
 /**
+ * `RAM: 20 GB`; no rich, com `slots` coerente e pentes reportados, `RAM: 20 GB (1/2 slots)`.
+ */
+function summaryRam(eq, compact) {
+  if (!hasObj(eq.memory) || !hasNum(eq.memory.total_gb)) return null;
+  const mem = eq.memory;
+  const modules = memoryModules(mem);
+  const slots = !compact && modules.length > 0 && hasCoherentSlots(mem, modules) ? ` (${modules.length}/${mem.slots} slots)` : '';
+  return `RAM: ${mem.total_gb} GB${slots}`;
+}
+
+/**
  * Linha resumida de inventario para a listagem. Blocos vazios (`[]`, `null`,
  * `{pending_count:0}`) nao ocupam espaco; sem nenhum bloco util, devolve ''.
  *
- * - rich: CPU, RAM, todos os discos, antivirus e Windows Update.
+ * - rich: CPU, RAM (com slots ocupados/total quando o agente reporta), todos os discos,
+ *   antivirus e Windows Update.
  * - compact: so CPU, RAM e o disco mais cheio.
  * ⚠️ marca disco com uso >= 90%, antivirus inativo/desatualizado e atualizacao critica pendente.
  *
@@ -290,7 +384,7 @@ function formatInventorySummary(eq, verbosity) {
   if (!eq) return '';
   const compact = verbosity === 'compact';
   const cpu = hasObj(eq.processor) && hasStr(eq.processor.name) ? `CPU: ${eq.processor.name}` : null;
-  const ram = hasObj(eq.memory) && hasNum(eq.memory.total_gb) ? `RAM: ${eq.memory.total_gb} GB` : null;
+  const ram = summaryRam(eq, compact);
   const segments = [cpu, ram, summaryDisks(eq, compact)];
   if (!compact) segments.push(summaryAntivirus(eq), summaryWindowsUpdate(eq));
   return segments.filter(Boolean).join(' | ');

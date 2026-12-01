@@ -2218,7 +2218,8 @@ class TiFluxAPI {
    * GET /chats/{id}/messages
    *
    * @param {number} id - ID do chat (obrigatório)
-   * @param {object} filters - { offset (int, default 1), limit (int, default 20, max 200) }
+   * @param {object} filters - { offset (int, default 1), limit (int, default 20, max 200),
+   *   include_image_transcription (boolean; so vai na query quando true) }
    */
   async listChatMessages(id, filters = {}) {
     if (!id) {
@@ -2230,6 +2231,9 @@ class TiFluxAPI {
     const limit = Math.min(200, Math.max(1, filters.limit != null ? parseInt(filters.limit) : 20));
     params.append('offset', offset);
     params.append('limit', limit);
+    if (filters.include_image_transcription === true) {
+      params.append('include_image_transcription', 'true');
+    }
 
     const response = await this.makeRequest(`/chats/${id}/messages?${params.toString()}`);
     return this._attachTotalItems(response);

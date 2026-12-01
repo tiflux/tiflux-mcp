@@ -12,7 +12,10 @@
  * `memory.total`, `disks[].size`, `network[].mac_address` e `windows_update.pending_updates`,
  * que nao existem, e os blocos correspondentes sumiam da saida):
  * - `processor: { name }` — so o nome; nao ha `cores`, `speed` nem `model`.
- * - `memory: { total_gb }` — numero em GB (ex: 12.0), nao string, e sem `free`.
+ * - `memory: { total_gb, speed, slots, memories[] }` — `total_gb` numero em GB (ex: 12.0), nao string,
+ *   e sem `free`. Agente recente (Swagger 2026-11-30) manda tambem `speed` (MHz), `slots` (slots da
+ *   placa-mae) e `memories[]: { capacity (bytes), speed, bank_label, manufacturer, part_number }`;
+ *   agente antigo so manda `total_gb`.
  * - `motherboard: { manufacturer, model, bios }` — sem `name`; `model` costuma vir `""`.
  * - `disks[]: { name, size_gb, use_percent }` — numeros; nao ha `free_space` nem `file_system`.
  * - `disksmart[]: { model, status }` — sem `name`/`health`.
@@ -45,7 +48,7 @@ const schema = {
   name: 'get_equipment',
   description:
     'Exibir detalhes completos de um recurso/equipamento pelo ID. Retorna inventario de hardware ' +
-    '(processador, memoria, discos, rede, SO, fabricante, antivirus, etc.), cliente, tipo, grupo, ' +
+    '(processador, memoria com total, velocidade, slots ocupados/livres e cada pente, discos, rede, SO, fabricante, antivirus, etc.), cliente, tipo, grupo, ' +
     'datas de aquisicao/garantia/ultimo contato e campos personalizados opcionais. ' +
     'Requer permissao "Visualizar recursos" e Licenca Tickets.',
   inputSchema: {

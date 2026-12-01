@@ -33,7 +33,7 @@ const schema = {
     'Listar equipamentos/recursos da organizacao. Retorna tabela com id, nome, cliente, tipo, grupo, status online e IP de cada recurso. ' +
     'Filtros opcionais: client_id (filtrar por cliente), include_manufacturer (fabricante, modelo e TAG/numero de serie), ' +
     'include_system (sistema operacional), include_technical_info (inventario de hardware resumido por recurso: ' +
-    'CPU, RAM, discos com % de uso, antivirus e Windows Update pendente, com ⚠️ em disco >= 90%, antivirus inativo/desatualizado ' +
+    'CPU, RAM com slots ocupados/total, discos com % de uso, antivirus e Windows Update pendente, com ⚠️ em disco >= 90%, antivirus inativo/desatualizado ' +
     'e atualizacao critica pendente — rede, placa-mae, video, S.M.A.R.T., som e impressoras so no get_equipment). ' +
     'Campos de agente (online, IP, ultimo contato, inventario) so aparecem para maquinas com o agente TiFlux instalado — recursos manuais nao exibem esses dados. ' +
     'Requer permissao "Visualizar recursos" e Licenca Tickets.',
@@ -60,9 +60,9 @@ const schema = {
       include_technical_info: {
         type: 'boolean',
         description:
-          'Incluir o inventario de hardware resumido (uma linha por recurso): CPU, RAM, discos (tamanho e % de uso), ' +
+          'Incluir o inventario de hardware resumido (uma linha por recurso): CPU, RAM (com slots ocupados/total, ex: "RAM: 20 GB (1/2 slots)"), discos (tamanho e % de uso), ' +
           'antivirus e Windows Update pendente. No formato compacto, so CPU, RAM e o disco mais cheio. ' +
-          'O detalhe completo (rede, placa-mae, video, S.M.A.R.T., som, impressoras) fica no get_equipment. ' +
+          'O detalhe completo (pentes de memoria, rede, placa-mae, video, S.M.A.R.T., som, impressoras) fica no get_equipment. ' +
           'So preenchido em maquinas com agente. Default: false.'
       },
       ...paginationSchemaProperties()

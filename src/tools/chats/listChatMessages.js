@@ -5,9 +5,13 @@
  * Formatter em modo transcrição de conversa: cada mensagem vira uma linha de
  * diálogo com autor+papel pt-BR, hora, texto ou referência de anexo, reply e
  * resumo de entrega quando relevante. Nos áudios, exibe a transcrição que já
- * existe no TiFlux (`media.transcription` / `media.transcription_status`): não
- * transcreve nada novo nem consome crédito; sem acesso aos recursos de IA a API
- * omite os campos e a saída é só o rótulo do áudio.
+ * existe no TiFlux (`media.transcription` / `media.transcription_status`); nas
+ * imagens, a descrição gerada pela IA do TiFlux (Agente de IA ou triagem), que a
+ * API só manda com `include_image_transcription=true` (sem o param, a imagem
+ * descrita vem com `transcription_status: available` e sem texto). Não gera
+ * transcrição/descrição nova nem consome crédito; sem acesso aos recursos de IA
+ * a API omite os campos e a saída é só o rótulo da mídia. A descrição de imagem
+ * pode ter ~10 mil caracteres: o corte é entre mensagens (renderWithinBudget).
  */
 
 const { textResponse } = require('../_shared/response');
@@ -25,13 +29,17 @@ const AUTHOR_ROLE = {
 
 const schema = {
   name: 'list_chat_messages',
-  description: 'Listar as mensagens de um chat em ordem cronológica (transcrição da conversa). Retorna autor, horário, texto ou referência de anexo, reply e status de entrega quando disponível. Citação de mensagem de outro chat do mesmo contato (resposta a um atendimento anterior, no WhatsApp) vem marcada "(de atendimento anterior, chat #N)". Áudios trazem a transcrição que já existe no TiFlux (linha Transcrição: "<texto>", em uma linha entre aspas; ou "sem transcrição" / "transcrição indisponível neste chat"): não transcreve áudio novo nem consome crédito, e exige acesso aos recursos de IA do TiFlux (sem acesso, o áudio aparece só como link). Conteúdo de terceiros (texto, legenda, transcrição, citação) tem marcadores estruturais da transcrição (header de mensagem, separador, heading, citação) escapados com "\" no início da linha; negrito comum fica intacto. Suporta paginação offset/limit.',
+  description: 'Listar as mensagens de um chat em ordem cronológica (transcrição da conversa). Retorna autor, horário, texto ou referência de anexo, reply e status de entrega quando disponível. Citação de mensagem de outro chat do mesmo contato (resposta a um atendimento anterior, no WhatsApp) vem marcada "(de atendimento anterior, chat #N)". Áudios trazem a transcrição que já existe no TiFlux (linha Transcrição: "<texto>", em uma linha entre aspas; ou "sem transcrição" / "transcrição indisponível neste chat"). Imagens descritas pela IA do TiFlux (Agente de IA ou triagem) aparecem com "descrição disponível"; com include_image_transcription: true vem a linha Descrição da imagem: "<texto>" (ou "sem descrição" / "descrição indisponível neste chat"); a descrição pode ter ~10 mil caracteres, então use limit pequeno. Na transcrição e na descrição, aspas internas vêm escapadas como \\". Não transcreve nem descreve nada novo, não consome crédito e exige acesso aos recursos de IA do TiFlux (sem acesso, áudio e imagem aparecem só como link). Conteúdo de terceiros (texto, legenda, transcrição, citação) tem marcadores estruturais da transcrição (header de mensagem, separador, heading, citação) escapados com "\\" no início da linha; negrito comum fica intacto. Suporta paginação offset/limit.',
   inputSchema: {
     type: 'object',
     properties: {
       id: {
         type: 'number',
         description: 'ID numérico do chat (aceita também string numérica — o handler faz parseInt)'
+      },
+      include_image_transcription: {
+        type: 'boolean',
+        description: 'Inclui a descrição das imagens gerada pela IA do TiFlux (Agente de IA ou triagem com "transcrever imagem"). A descrição pode ser longa (até ~10 mil caracteres por imagem): ligue só quando precisar do conteúdo das imagens e use limit pequeno. Não gera descrição nova nem consome créditos. Padrão: false.'
       },
       ...paginationSchemaProperties()
     },
@@ -54,7 +62,7 @@ function truncate(str, max) {
  * `↩`, citação `>`, bloco `Transcrição:`). O header de mensagem
  * (`**autor** [hora]`) é tratado à parte em `isForgedHeader`.
  */
-const STRUCTURAL_PREFIXES = ['#', '↩', '>', 'Transcrição:'];
+const STRUCTURAL_PREFIXES = ['#', '↩', '>', 'Transcrição:', 'Descrição da imagem:'];
 
 /**
  * Colchetes de abertura aceitos como "[" do header (inclui confundíveis:
@@ -184,13 +192,34 @@ function renderInteractivePayload(text) {
 }
 
 /**
- * Sufixo do rótulo de áudio por situação da transcrição. `available` sem texto
- * é tratado como `not_transcribed` (defensivo); status desconhecido ou ausente
- * (sem acesso à IA / API antiga) não gera sufixo.
+ * Texto por tipo de mídia transcrita (áudio × imagem): sufixos do rótulo por
+ * `transcription_status` e o rótulo da linha com o texto. Status desconhecido ou
+ * ausente (sem acesso à IA / API antiga) não gera sufixo.
+ * - Áudio: `available` sem texto é tratado como `not_transcribed` (defensivo).
+ * - Imagem: `available` sem texto decide pela flag da request, não pela forma do
+ *   payload (chave ausente × `null` não é contrato documentado da API): param
+ *   `include_image_transcription` desligado = descrição existe mas não foi pedida;
+ *   param ligado = sem descrição (defensivo).
  */
-const TRANSCRIPTION_SUFFIX = {
-  not_transcribed: ' · sem transcrição',
-  unsupported: ' · transcrição indisponível neste chat'
+const TRANSCRIPTION_TEXT = {
+  audio: {
+    byStatus: {
+      not_transcribed: ' · sem transcrição',
+      unsupported: ' · transcrição indisponível neste chat'
+    },
+    omitted: ' · sem transcrição',
+    empty: ' · sem transcrição',
+    line: 'Transcrição'
+  },
+  image: {
+    byStatus: {
+      not_transcribed: ' · sem descrição',
+      unsupported: ' · descrição indisponível neste chat'
+    },
+    omitted: ' · descrição disponível (use include_image_transcription: true)',
+    empty: ' · sem descrição',
+    line: 'Descrição da imagem'
+  }
 };
 
 /**
@@ -209,14 +238,17 @@ function availableTranscription(media) {
  * Sufixo do rótulo conforme `transcription_status` (vazio quando não se aplica).
  * @param {object} media
  * @param {string|null} transcription - resultado de `availableTranscription(media)`
+ * @param {object} texts - entrada de TRANSCRIPTION_TEXT do tipo da mídia
+ * @param {boolean} textRequested - a request pediu o texto (`include_image_transcription`)
  * @returns {string}
  */
-function transcriptionSuffix(media, transcription) {
+function transcriptionSuffix(media, transcription, texts, textRequested) {
   const status = media.transcription_status;
   if (status === 'available') {
-    return transcription ? '' : TRANSCRIPTION_SUFFIX.not_transcribed;
+    if (transcription) return '';
+    return textRequested ? texts.empty : texts.omitted;
   }
-  return TRANSCRIPTION_SUFFIX[status] || '';
+  return Object.hasOwn(texts.byStatus, status) ? texts.byStatus[status] : '';
 }
 
 /**
@@ -259,17 +291,31 @@ const MEDIA_LABEL = {
 };
 
 /**
+ * Texto de terceiro dentro de aspas em uma linha: colapsa whitespace e escapa as
+ * aspas internas (`\"`), para a descrição/transcrição não conseguir fechar o
+ * delimitador e emitir, na mesma linha, texto que pareça estrutura da transcrição.
+ * @param {string} text
+ * @returns {string}
+ */
+function quotedSingleLine(text) {
+  // barra antes das aspas: senão um `\"` vindo do texto vira `\\"` e fecha o delimitador
+  return singleLine(text).replaceAll('\\', '\\\\').replaceAll('"', String.raw`\"`);
+}
+
+/**
  * Formata o conteúdo de uma mídia anexada (H13). Com `url`: rótulo por tipo
  * (imagem/áudio de voz/áudio/documento) + link, com sufixo da situação da
- * transcrição nos áudios; caption (quando houver) vai na linha seguinte e a
- * transcrição já existente (`Transcrição: "<texto integral em uma linha>"`) depois dela, sem
- * truncar (H12). Sem `url`: mantém o rótulo antigo
+ * transcrição (áudio) ou da descrição (imagem); caption (quando houver) vai na
+ * linha seguinte e o texto já existente (`Transcrição: "<texto>"` no áudio,
+ * `Descrição da imagem: "<texto>"` na imagem, integral e em uma linha) depois
+ * dela, sem truncar (H12). Sem `url`: mantém o rótulo antigo
  * `[anexo: <caption> (<content_type>)]` (fallback defensivo — a API sempre
  * manda url em produção).
  * @param {object} media - { content_type, url, is_voice, caption, transcription, transcription_status }
+ * @param {boolean} [includeImageTranscription] - a request pediu a descrição das imagens
  * @returns {string}
  */
-function formatMediaContent(media) {
+function formatMediaContent(media, includeImageTranscription = false) {
   const contentType = media.content_type || 'arquivo';
 
   if (!media.url) {
@@ -281,13 +327,16 @@ function formatMediaContent(media) {
   const kind = mediaKind(media, contentType);
   const label = MEDIA_LABEL[kind](media.url, contentType);
   // Documento (PDF, vídeo...) nunca recebe sufixo nem bloco de transcrição.
+  const texts = kind === 'image' ? TRANSCRIPTION_TEXT.image : TRANSCRIPTION_TEXT.audio;
   const transcription = kind === 'document' ? null : availableTranscription(media);
-  const suffix = kind === 'document' ? '' : transcriptionSuffix(media, transcription);
+  // Áudio: a API sempre manda o texto (omitido = vazio); imagem: decide pela flag.
+  const textRequested = kind !== 'image' || includeImageTranscription;
+  const suffix = kind === 'document' ? '' : transcriptionSuffix(media, transcription, texts, textRequested);
   const lines = [label + suffix];
-  // Caption em uma linha e escapada; transcrição (fala, sem quebra significativa)
-  // em uma linha entre aspas: nenhuma das duas consegue abrir linha estrutural.
+  // Caption em uma linha e escapada; transcrição/descrição em uma linha entre
+  // aspas (internas escapadas): nenhuma consegue abrir linha estrutural.
   if (media.caption) lines.push(neutralizeStructure(singleLine(media.caption)));
-  if (transcription) lines.push(`Transcrição: "${singleLine(transcription)}"`);
+  if (transcription) lines.push(`${texts.line}: "${quotedSingleLine(transcription)}"`);
   return lines.join('\n');
 }
 
@@ -322,16 +371,17 @@ function formatDeliveryStatus(status) {
  * Formata uma mensagem individual como linha de transcrição.
  * @param {object} msg - item da API
  * @param {number} [currentChatId] - chat listado (para marcar citação de atendimento anterior)
+ * @param {boolean} [includeImageTranscription] - a request pediu a descrição das imagens
  * @returns {string}
  */
-function formatMessage(msg, currentChatId) {
+function formatMessage(msg, currentChatId, includeImageTranscription = false) {
   const authorLabel = formatAuthorLabel(msg.author);
   const time = msg.created_at || 'sem horário';
 
   // Conteúdo: texto integral (H12 — sem truncar) ou referência de anexo
   let content;
   if (msg.media) {
-    content = formatMediaContent(msg.media);
+    content = formatMediaContent(msg.media, includeImageTranscription);
   } else if (msg.text) {
     content = neutralizeStructure(renderInteractivePayload(msg.text) || msg.text);
   } else {
@@ -368,9 +418,12 @@ function formatMessage(msg, currentChatId) {
  * @param {number} limit - itens por página
  * @param {string} chatId - ID do chat (para título)
  * @param {string} verbosity
+ * @param {number} [total]
+ * @param {object} [options]
+ * @param {boolean} [options.includeImageTranscription] - a request pediu a descrição das imagens
  * @returns {string}
  */
-function formatTranscript(messages, offset, limit, chatId, verbosity, total) {
+function formatTranscript(messages, offset, limit, chatId, verbosity, total, { includeImageTranscription = false } = {}) {
   const currentOffset = parseInt(offset) || 1;
   const currentLimit = parseInt(limit) || 20;
   const v = verbosity || 'rich';
@@ -378,7 +431,7 @@ function formatTranscript(messages, offset, limit, chatId, verbosity, total) {
   const plural = messages.length === 1 ? 'mensagem' : 'mensagens';
   const head = `**Mensagens do Chat #${chatId}** (${messages.length} ${plural})\n\n`;
   const truncatedHead = (shown) => `**Mensagens do Chat #${chatId}** (${cutCountLabel(shown, total, messages.length, 'mensagens')})\n\n`;
-  const parts = messages.map((msg, idx) => (idx > 0 ? '\n---\n\n' : '') + formatMessage(msg, chatId));
+  const parts = messages.map((msg, idx) => (idx > 0 ? '\n---\n\n' : '') + formatMessage(msg, chatId, includeImageTranscription));
 
   const paginationInfo = pagination({ offset: currentOffset, limit: currentLimit, count: messages.length, total, unit: 'mensagens' }, v);
   const footerStr = footer(v);
@@ -410,7 +463,10 @@ async function execute(args, { api, verbosity }) {
   const limit = Math.min(200, Math.max(1, args.limit != null ? parseInt(args.limit) : 20));
 
   try {
-    const response = await api.listChatMessages(id, { offset, limit });
+    const filters = { offset, limit };
+    const includeImageTranscription = args.include_image_transcription === true || args.include_image_transcription === 'true';
+    if (includeImageTranscription) filters.include_image_transcription = true;
+    const response = await api.listChatMessages(id, filters);
 
     if (response.error) {
       const code = response.status;
@@ -465,7 +521,7 @@ async function execute(args, { api, verbosity }) {
       );
     }
 
-    return textResponse(formatTranscript(messages, offset, limit, id, verbosity, response.total));
+    return textResponse(formatTranscript(messages, offset, limit, id, verbosity, response.total, { includeImageTranscription }));
   } catch (error) {
     return toolErrorResponse(`Erro ao listar mensagens do chat #${id}`, error);
   }
