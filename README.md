@@ -308,6 +308,7 @@ As linhas `**Código:**` e `**Mensagem:**` não mudam de formato. Hoje a dica au
 |---|---|
 | `There must be at least one appointment to close this ticket` | lance um apontamento com `create_appointment` |
 | `There must be at least one ticket answer to close/cancel this ticket` | registre uma resposta de atendente com `create_ticket_answer` (resposta registrada como cliente não conta) |
+| `There must be at least one internal communication to close this ticket` (v2.79.0, mesa interna) | registre uma comunicação interna com `create_internal_communication` |
 | `Can't close ticket in first stage` | mova o ticket de estágio com `update_ticket` (`stage_name`) |
 | `The ticket cannot be closed without a responsible` | defina `responsible_id`/`responsible_name` no `update_ticket` |
 | `It is not possible to close this ticket without a catalog item` | defina `services_catalogs_item_id`/`catalog_item_name` (`search_catalog_item`) |
@@ -908,7 +909,9 @@ Relatório de avaliações de atendimento (CSAT) de tickets com comparação aut
 ```
 
 ### close_ticket
-Close a specific ticket in Tiflux. Preconditions enforced by the API (the desk decides which apply): at least one appointment (the most common; add one with `create_appointment`); the ticket cannot be in the first stage; the desk may require a responsible, a catalog item and required fields/checklists filled (check with `get_ticket_checklists`); and at least one answer from an agent (`create_ticket_answer` — an answer registered as the client does not count).
+Close a specific ticket in Tiflux. Preconditions enforced by the API (the desk decides which apply): at least one appointment (the most common; add one with `create_appointment`); the ticket cannot be in the first stage; the desk may require a responsible, a catalog item and required fields/checklists filled (check with `get_ticket_checklists`); and at least one answer from an agent (`create_ticket_answer` — an answer registered as the client does not count). On an internal desk without appointments, the API requires at least one internal communication instead (`create_internal_communication`); an answer to the client does not count.
+
+**New in v2.79.0:** the internal-desk refusal (`There must be at least one internal communication to close this ticket`) gets `**Como resolver:**` pointing to `create_internal_communication` (the agent no longer tries `create_ticket_answer`, which does not satisfy it).
 
 **New in v2.71.0:** when the API refuses (422), the error keeps `Código`/`Mensagem` and adds `**Detalhes:**` with the reason per field (e.g. `• **stage_id:** Can't close ticket in first stage`) followed by "O TiFlux recusou o fechamento pelos motivos acima" (before: the tail "Verifique se o ticket existe e se você tem permissão para fechá-lo").
 
@@ -1133,6 +1136,8 @@ List technical groups associated with a client.
 ### create_client_user
 Create a portal user for a client. Allows the user to access the client portal.
 
+**New in v2.79.0:** the response is read from `user` (API format `{ message, user: { id, name, email } }`, with the flat `{ id, name, email }` as fallback), so the real user ID is shown (before it always came out as "N/A"). When the API returns no ID (`user.id` null or absent), the output is neutral: `**✅ Usuário do portal "<name>" processado.**`, without ID, relaying the API `message` when present.
+
 **Parameters:**
 - `client_id` (number, required): Client ID to associate the user with
 - `name` (string, required): Full name of the user
@@ -1150,6 +1155,30 @@ Create a portal user for a client. Allows the user to access the client portal.
   "email": "joao@empresa.com",
   "telephone": "11999999999"
 }
+```
+
+**Success Response (user created):**
+```markdown
+**✅ Usuário do portal #96 criado com sucesso!**
+
+**ID do usuário:** 96
+**Nome:** João Silva
+**Email:** joao@empresa.com
+**Cliente:** #42
+
+*✅ O usuário pode acessar o portal de clientes com o email informado.*
+```
+
+**Success Response (no ID returned, `user.id: null`):**
+```markdown
+**✅ Usuário do portal "João Silva" processado.**
+
+**Nome:** João Silva
+**Email:** joao@empresa.com
+**Cliente:** #42
+**Mensagem da API:** <message from the API>
+
+*ℹ️ A API não retornou o ID do usuário. Confira nas listagens de usuários do cliente antes de seguir.*
 ```
 
 ### add_client_email_permission

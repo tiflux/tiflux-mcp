@@ -157,6 +157,11 @@ const API_ERROR_HINTS = [
     hint: 'A mesa exige uma resposta de atendente: registre-a com create_ticket_answer (resposta registrada como cliente não conta) e tente de novo.'
   },
   {
+    // Mesa interna sem apontamento (changelog API v2 2026-11-27): exige comunicacao interna, nao resposta ao cliente.
+    pattern: /at least one internal communication to close this ticket/i,
+    hint: 'A mesa é interna: registre uma comunicação interna com create_internal_communication e feche de novo.'
+  },
+  {
     pattern: /Can't close ticket in first stage/i,
     hint: 'O ticket está no 1º estágio: mova-o para outro estágio com update_ticket (stage_name) antes de fechar.'
   },

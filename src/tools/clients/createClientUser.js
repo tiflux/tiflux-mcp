@@ -48,6 +48,44 @@ const schema = {
   }
 };
 
+/**
+ * A resposta da API e `{ message, user: { id, name, email } }` (Swagger); o formato
+ * plano `{ id, name, email }` fica como fallback. Resposta sem ID (null/ausente) recebe
+ * mensagem neutra, repassando `message` da API quando vier.
+ * Nome/e-mail (eco do input) e `message` (texto livre da API) passam por `inline()`
+ * antes de entrar no Markdown, para nao injetar marcacao/quebras no contexto do LLM.
+ */
+const inline = (value) => (value === undefined || value === null ? '' : String(value).replace(/[*`]/g, '').replace(/\s+/g, ' ').trim());
+
+function formatCreatedUser(data, { client_id, name, email }) {
+  const payload = data || {};
+  const createdUser = payload.user && typeof payload.user === 'object' ? payload.user : payload;
+  const userName = inline(createdUser.name || name);
+  const userEmail = inline(createdUser.email || email);
+  const hasId = createdUser.id !== undefined && createdUser.id !== null && createdUser.id !== '';
+
+  if (!hasId) {
+    const apiMessage = typeof payload.message === 'string' ? inline(payload.message) || null : null;
+    return (
+      `**✅ Usuário do portal${createdRef(null, userName)} processado.**\n\n` +
+      `**Nome:** ${userName}\n` +
+      `**Email:** ${userEmail}\n` +
+      `**Cliente:** #${client_id}\n` +
+      (apiMessage ? `**Mensagem da API:** ${apiMessage}\n` : '') +
+      `\n*ℹ️ A API não retornou o ID do usuário. Confira nas listagens de usuários do cliente antes de seguir.*`
+    );
+  }
+
+  return (
+    `**✅ Usuário do portal${createdRef(createdUser.id, userName)} criado com sucesso!**\n\n` +
+    `**ID do usuário:** ${createdUser.id}\n` +
+    `**Nome:** ${userName}\n` +
+    `**Email:** ${userEmail}\n` +
+    `**Cliente:** #${client_id}\n\n` +
+    `*✅ O usuário pode acessar o portal de clientes com o email informado.*`
+  );
+}
+
 async function execute(args, { api }) {
   const { client_id, name, email, extension, authorization_flow, telephone, country_code } = args;
 
@@ -72,15 +110,7 @@ async function execute(args, { api }) {
       );
     }
 
-    const createdUser = response.data || {};
-    return textResponse(
-      `**✅ Usuário do portal${createdRef(createdUser.id, createdUser.name || name)} criado com sucesso!**\n\n` +
-      `**ID do usuário:** ${createdUser.id || 'N/A'}\n` +
-      `**Nome:** ${createdUser.name || name}\n` +
-      `**Email:** ${createdUser.email || email}\n` +
-      `**Cliente:** #${client_id}\n\n` +
-      `*✅ O usuário pode acessar o portal de clientes com o email informado.*`
-    );
+    return textResponse(formatCreatedUser(response.data, { client_id, name, email }));
   } catch (error) {
     return toolErrorResponse(`Erro ao criar usuário do portal do cliente #${client_id}`, error);
   }
