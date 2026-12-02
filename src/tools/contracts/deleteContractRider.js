@@ -1,6 +1,6 @@
 /**
  * Slice: delete_contract_rider — exclui o aditivo informado de um contrato de
- * Horas ou Horas cumulativas.
+ * Credito, Horas ou Horas cumulativas.
  *
  * Endpoint: DELETE /contracts/{contract_id}/riders/{id} (via api.deleteContractRider) → 204.
  * A API recebe o ID e so exclui o aditivo MAIS RECENTE: outro ID responde 422
@@ -32,7 +32,7 @@ const DELETE_RIDER_422 = [
 
 const schema = {
   name: 'delete_contract_rider',
-  description: 'Excluir o aditivo (adendo) informado de um contrato de Horas ou Horas cumulativas. A API só exclui o aditivo MAIS RECENTE: se `rider_id` não for o mais recente, nada é excluído (veja os aditivos em list_contract_riders). ATENÇÃO — confirme com o usuário antes de chamar. O aditivo 1.0 não pode ser excluído, nem um aditivo faturado ou com apontamentos. Repetir a chamada com o mesmo `rider_id` depois da exclusão responde "não encontrado" e não exclui o aditivo anterior. Em contrato cancelado, excluir o aditivo de cancelamento DESFAZ o cancelamento — mas a renovação automática e os deslocamentos já inativados NÃO voltam sozinhos (reative com update_contract automatic_renewal e create_contract_shift). Outras modalidades ainda não são atendidas pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Excluir o aditivo (adendo) informado de um contrato de Crédito, Horas ou Horas cumulativas. A API só exclui o aditivo MAIS RECENTE: se `rider_id` não for o mais recente, nada é excluído (veja os aditivos em list_contract_riders). ATENÇÃO — confirme com o usuário antes de chamar. O aditivo 1.0 não pode ser excluído, nem um aditivo faturado ou com apontamentos. Repetir a chamada com o mesmo `rider_id` depois da exclusão responde "não encontrado" e não exclui o aditivo anterior. Em contrato cancelado, excluir o aditivo de cancelamento DESFAZ o cancelamento — mas a renovação automática e os deslocamentos já inativados NÃO voltam sozinhos (reative com update_contract automatic_renewal e create_contract_shift). Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

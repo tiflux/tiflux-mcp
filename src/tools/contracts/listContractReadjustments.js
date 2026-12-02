@@ -66,15 +66,15 @@ const BILLING_PERMISSION_HINT =
 const RIDER_FIELDS = [
   ['surplus_hour_value', 'hora excedente'],
   ['surplus_ticket_value', 'atendimento excedente'],
-  ['external_value', 'hora externa'],
-  ['internal_value', 'hora interna'],
-  ['remote_value', 'hora remota'],
+  ['external_value', 'valor da hora externa'],
+  ['internal_value', 'valor da hora interna'],
+  ['remote_value', 'valor da hora remota'],
   ['additional_equipment_value', 'equipamento adicional']
 ];
 
 const schema = {
   name: 'list_contract_readjustments',
-  description: 'Quadro de reajuste de contratos (somente leitura): lista contratos e grupos de contrato cujo aditivo vigente encerra até o fim do mês de `date`, com os valores desse aditivo — a base do cálculo do reajuste. Use para perguntas como "quais contratos entram em reajuste até novembro e com que valor base?". Retorna tabela com ID ("<id> · grupo" para grupo de contrato — IDs de grupo e de contrato são independentes), Nome, Cliente, Tipo ("Nome (#id)" — o ID do tipo serve para list_contract_types e para o filtro contract_type_id), Modalidade (texto como a API devolve), Fim do aditivo, Valor e Taxa (e Expiração, só quando alguma linha tiver); depois, um bloco por linha só com os campos da modalidade diferentes de zero (hora excedente, atendimento excedente, hora externa/interna/remota, equipamento adicional), os itens do aditivo (SaaS/Produto) e, nos grupos, os contratos-membro. `date` é obrigatório no formato YYYY-MM-DD (ex: "2026-11-30"). Filtros opcionais: client_ids (IDs separados por vírgula) e contract_type_id. limit/offset: 1-200 (padrão 20); página além do fim avisa qual é a última. Valores vêm "--" sem a permissão "Visualizar valores dos tickets". Requer a permissão "Faturar serviços avulsos e contratos" (a mesma de get_billings_history, não a de contratos) + Licença Tickets; varre a organização inteira.',
+  description: 'Quadro de reajuste de contratos (somente leitura): lista contratos e grupos de contrato cujo aditivo vigente encerra até o fim do mês de `date`, com os valores desse aditivo — a base do cálculo do reajuste. Use para perguntas como "quais contratos entram em reajuste até novembro e com que valor base?". Retorna tabela com ID ("<id> · grupo" para grupo de contrato — IDs de grupo e de contrato são independentes), Nome, Cliente, Tipo ("Nome (#id)" — o ID do tipo serve para list_contract_types e para o filtro contract_type_id), Modalidade (texto como a API devolve), Fim do aditivo, Valor e Valor adicional (valor adicional mensal; e Expiração, só quando alguma linha tiver); depois, um bloco por linha só com os campos da modalidade diferentes de zero (hora excedente, atendimento excedente, valor da hora externa/interna/remota, equipamento adicional), os itens do aditivo (SaaS/Produto) e, nos grupos, os contratos-membro. `date` é obrigatório no formato YYYY-MM-DD (ex: "2026-11-30"). Filtros opcionais: client_ids (IDs separados por vírgula) e contract_type_id. limit/offset: 1-200 (padrão 20); página além do fim avisa qual é a última. Valores vêm "--" sem a permissão "Visualizar valores dos tickets". Requer a permissão "Faturar serviços avulsos e contratos" (a mesma de get_billings_history, não a de contratos) + Licença Tickets; varre a organização inteira.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -196,7 +196,7 @@ function formatReadjustments(rows, { offset, limit, total, date }, verbosity) {
 
   const showExpiration = list.some(r => r.expiration_date);
   const head = `**Quadro de reajuste até o fim do mês de ${date} (${list.length})**\n\n` +
-    `| ID | Nome | Cliente | Tipo | Modalidade | Fim do aditivo | Valor | Taxa |${showExpiration ? ' Expiração |' : ''}\n` +
+    `| ID | Nome | Cliente | Tipo | Modalidade | Fim do aditivo | Valor | Valor adicional |${showExpiration ? ' Expiração |' : ''}\n` +
     `|---|---|---|---|---|---|---|---|${showExpiration ? '---|' : ''}\n`;
   const rowsText = list.map(r => renderRow(r, showExpiration));
   const paginationInfo = pagination({ offset, limit, count: list.length, total, unit: 'registros' }, v);

@@ -1,6 +1,7 @@
 /**
- * Erros comuns das tools de escrita/leitura de contrato de Horas e Horas cumulativas
- * (spec 2026-11-25-contratos-horas-criar-aditivos-notificacoes-deslocamentos).
+ * Erros comuns das tools de escrita/leitura de contrato de Credito, Horas e Horas cumulativas
+ * (spec 2026-11-25-contratos-horas-criar-aditivos-notificacoes-deslocamentos; Credito e
+ * pendencias do faturamento automatico: spec 2026-12-01-contratos-credito-escrita-pendencias-faturamento-automatico).
  *
  * Os 422 do concern `ContractWritable` da API v2 se repetem em praticamente
  * todas as rotas de escrita (modalidade, cancelado, inativo, vencido, sem
@@ -32,8 +33,41 @@ function detailIncludes(detail, key, fragment) {
 }
 
 const ONLY_HOURS_MESSAGE =
-  'Por enquanto a API só atende contratos de **Horas** e **Horas cumulativas** (escrita e leitura de aditivos, PDF e arquivos). A modalidade deste contrato ainda não é suportada ' +
+  'Por enquanto a API só atende contratos de **Crédito**, **Horas** e **Horas cumulativas** (escrita e leitura de aditivos, PDF e arquivos). ' +
+  'A modalidade deste contrato (Livre, Compartilhado, SaaS/Produto ou Por atendimento) ainda não é suportada ' +
   '— faça a operação pelo portal do TiFlux (as demais modalidades serão liberadas pela API aos poucos).';
+
+/**
+ * 422 de `automatic_billing` ao ligar o faturamento automatico com Asaas ativo na
+ * organizacao e cadastro do cliente incompleto. Texto da API: en "Complete the client
+ * registration to enable automatic billing. Missing: ..." / pt "Complete o cadastro do
+ * cliente ... Falta: ...". Cada item da lista vira a acao correspondente; item
+ * desconhecido (ou lista ausente) cai nas acoes completas. A mensagem crua vai ao fim.
+ */
+const PENDENCY_ACTIONS = [
+  { labels: ['address', 'endereço'], action: 'endereço: `create_client_address`' },
+  { labels: ['cpf/cnpj'], action: 'CPF/CNPJ: `update_client` (`social_revenue`)' },
+  { labels: ['main sending email', 'e-mail principal de envio'], action: 'e-mail principal de envio: `update_client` (`email_financial`)' },
+  { labels: ['asaas integration', 'integração asaas'], action: 'integração Asaas do cliente: só pelo portal do TiFlux' }
+];
+
+const ALL_PENDENCY_ACTIONS = PENDENCY_ACTIONS.map(p => p.action);
+
+/** Acoes para os itens de "Missing:"/"Falta:"; todas se algum item nao for reconhecido. */
+function pendencyActions(msg) {
+  const text = String(msg);
+  const marker = ['Missing:', 'Falta:'].find(m => text.includes(m));
+  if (!marker) return ALL_PENDENCY_ACTIONS;
+  const items = text.slice(text.lastIndexOf(marker) + marker.length).split(',').map(i => i.trim().replace(/\.$/, '').toLowerCase()).filter(Boolean);
+  const actions = items.map(item => PENDENCY_ACTIONS.find(p => p.labels.includes(item))?.action);
+  if (actions.length === 0 || actions.includes(undefined)) return ALL_PENDENCY_ACTIONS;
+  return [...new Set(actions)];
+}
+
+const AUTOMATIC_BILLING_PENDENCIES_MESSAGE = (msg) =>
+  'O cliente não tem o cadastro completo exigido pelo faturamento automático (integração Asaas ativa na organização). ' +
+  `**Como resolver:** ${pendencyActions(msg).join('; ')}. Depois ligue o faturamento automático de novo. ` +
+  `(API: ${msg})`;
 
 /**
  * Mapeamentos comuns. `key` = campo do detail ('*' = qualquer), `fragment` =
@@ -45,6 +79,8 @@ const COMMON_422 = [
     message: 'O ID é de um contrato-membro de grupo de contrato (Compartilhado). Membros e grupos não são alteráveis pela API — use o portal do TiFlux.'
   },
   { key: 'modality', fragment: 'not supported', message: ONLY_HOURS_MESSAGE },
+  { key: 'automatic_billing', fragment: 'Complete the client registration', message: AUTOMATIC_BILLING_PENDENCIES_MESSAGE },
+  { key: 'automatic_billing', fragment: 'Complete o cadastro do cliente', message: AUTOMATIC_BILLING_PENDENCIES_MESSAGE },
   {
     key: '*', fragment: 'cancelled contract',
     message: (_m, ctx) => `O contrato${ctx.label} está cancelado. Só \`delete_contract_rider\` (excluir o aditivo de cancelamento) desfaz o cancelamento.`
@@ -60,7 +96,7 @@ const COMMON_422 = [
   },
   {
     key: 'contract_type_id', fragment: 'is invalid',
-    message: 'Tipo de contrato inválido: não existe ou é de outra organização. Liste os tipos com `list_contract_types` (use um de modalidade Horas ou Horas cumulativas).'
+    message: 'Tipo de contrato inválido: não existe ou é de outra organização. Liste os tipos com `list_contract_types` (use um de modalidade Crédito, Horas ou Horas cumulativas).'
   },
   {
     key: 'automatic_renewal', fragment: 'do not have automatic renewal',
@@ -188,19 +224,46 @@ function rateLimitedResponse(title, response) {
     'Ela NÃO foi repetida automaticamente. Aguarde alguns segundos e tente de novo.*');
 }
 
+const CREDIT_ONLY_PARAMS = [':tax', ':internal_value', ':external_value', ':remote_value'];
+const HOURS_ONLY_PARAMS = [':qtd_hours', ':surplus_hour_value'];
+
+/** O 400 cita algum destes parametros (":tax" nao casa ":tax_x"). */
+function citesParam(error, params) {
+  return params.some(p => new RegExp(`${p}(?![a-z_])`).test(error));
+}
+
+/**
+ * Dica do 400 "found unpermitted parameter(s)". Validacao viva na base de teste: a API
+ * recusa com 400 (sem gravar) campo de outra modalidade — `accumulation_cycle` fora de
+ * Horas cumulativas (2026-11-30); `tax`/valores-hora em Horas e `qtd_hours`/
+ * `surplus_hour_value` em Credito (2026-12-02, POST/PUT de contrato e de aditivo).
+ */
+function unpermittedHint(error) {
+  if (!error.includes('unpermitted parameter')) return '*A API recusou um parâmetro não permitido ou malformado. Envie só os campos documentados na tool.*';
+  const hints = [];
+  if (error.includes(':accumulation_cycle')) {
+    hints.push('`accumulation_cycle` (ciclo de acúmulo de horas) só vale em contratos de **Horas cumulativas**. Em Horas, remova o campo e tente de novo.');
+  }
+  if (citesParam(error, CREDIT_ONLY_PARAMS)) {
+    hints.push('`tax`, `internal_value`, `external_value` e `remote_value` só valem em contratos de **Crédito**. Em Horas e Horas cumulativas, remova esses campos.');
+  }
+  if (citesParam(error, HOURS_ONLY_PARAMS)) {
+    hints.push('`qtd_hours` e `surplus_hour_value` só valem em contratos de **Horas** e **Horas cumulativas**. Em Crédito, remova esses campos.');
+  }
+  if (hints.length === 0) hints.push('A API recusou um parâmetro não permitido ou malformado. Envie só os campos documentados na tool.');
+  return `*${hints.join(' ')} Nada foi gravado.*`;
+}
+
 /**
  * 400 (parametro nao permitido). Validacao viva 2026-11-30: `accumulation_cycle`
  * em contrato de Horas volta 400 "found unpermitted parameter" — so vale em Horas cumulativas.
  */
 function badRequestResponse(title, response) {
-  const hint = String(response.error || '').includes('unpermitted parameter: :accumulation_cycle')
-    ? '*`accumulation_cycle` (ciclo de acúmulo de horas) só vale em contratos de **Horas cumulativas**. Em Horas, remova o campo e tente de novo.*'
-    : '*A API recusou um parâmetro não permitido ou malformado. Envie só os campos documentados na tool.*';
-  return contractApiErrorResponse(title, response, hint);
+  return contractApiErrorResponse(title, response, unpermittedHint(String(response.error || '')));
 }
 
 /**
- * Resposta de erro da API para as tools de contrato de Horas e Horas cumulativas.
+ * Resposta de erro da API para as tools de contrato de Credito, Horas e Horas cumulativas.
  *
  * @param {object} response - resposta de erro do transporte (`{error, status, ...}`)
  * @param {object} opts
@@ -247,7 +310,7 @@ function contractWriteErrorResponse(response, {
 }
 
 /**
- * Chamada padrao das tools de contrato de Horas e Horas cumulativas: executa `call()`, traduz erro
+ * Chamada padrao das tools de contrato de Credito, Horas e Horas cumulativas: executa `call()`, traduz erro
  * da API com `contractWriteErrorResponse` e formata o sucesso com `onSuccess`.
  * Excecao vira `toolErrorResponse` (validacao → "Problema / Como resolver").
  *

@@ -1,5 +1,6 @@
 /**
- * Corpo das escritas de contrato de Horas e Horas cumulativas (spec 2026-11-25-contratos-horas-...).
+ * Corpo das escritas de contrato de Crédito, Horas e Horas cumulativas (spec 2026-11-25-contratos-horas-...;
+ * Crédito: spec 2026-12-01-contratos-credito-escrita-pendencias-faturamento-automatico).
  *
  * - `pickFields(src, rules)`: allow-list + validacao de forma/enum por regra
  *   declarativa. Chave fora das regras nunca vai no body (a API responde 400
@@ -147,13 +148,21 @@ const CONTRACT_RIDER_RULES = {
   discount_value: MONEY,
   qtd_hours: { type: 'number', gt: 0 },
   surplus_hour_value: MONEY,
+  // So Credito: valor adicional mensal (opcional, vazio grava 0) e valores-hora (obrigatorios em Credito; a API valida).
+  tax: MONEY,
+  internal_value: MONEY,
+  external_value: MONEY,
+  remote_value: MONEY,
   // So Horas cumulativas (obrigatorio la; a API valida o teto: ciclo de reajuste / ciclo de fechamento).
   accumulation_cycle: { type: 'int', min: 1, max: 120 },
   description: { type: 'string', maxLength: 5000 }
 };
 
 const CREATE_REQUIRED = ['name', 'client_id', 'contract_type_id'];
-const CREATE_RIDER_REQUIRED = ['start_date', 'period', 'closing_period', 'due_day', 'value', 'qtd_hours', 'surplus_hour_value'];
+// So o comum as 3 modalidades (D1 da spec de Credito): o MCP nao conhece a modalidade do
+// contract_type_id sem uma leitura extra; os obrigatorios por modalidade (qtd_hours/
+// surplus_hour_value em Horas, valores-hora em Credito) a API recusa campo a campo (422 traduzido).
+const CREATE_RIDER_REQUIRED = ['start_date', 'period', 'closing_period', 'due_day', 'value'];
 
 function buildRider(rawRider, mode) {
   if (rawRider === null && mode === 'full') return { rider: null };
@@ -204,27 +213,31 @@ function contractBodySchemaProps() {
   return {
     name: { type: 'string', description: 'Nome do contrato (até 255 caracteres).' },
     client_id: { type: 'number', description: 'ID do cliente (search_client). Precisa estar ativo e no grupo técnico do agente.' },
-    contract_type_id: { type: 'number', description: 'ID do tipo de contrato de modalidade Horas ou Horas cumulativas (list_contract_types).' },
+    contract_type_id: { type: 'number', description: 'ID do tipo de contrato de modalidade Crédito, Horas ou Horas cumulativas (list_contract_types).' },
     contract_duration: { type: ['number', 'null'], description: 'Vigência em meses (1 a 120). null = indeterminada (aí rider.duration é obrigatório).' },
     automatic_renewal: { type: 'boolean', description: 'Renovação automática. Horas cumulativas não tem renovação automática: true dá erro (false é aceito).' },
     billing_in_batch: { type: 'boolean', description: 'Faturamento em lote.' },
-    automatic_billing: { type: 'boolean', description: 'Faturamento automático (exige billing_days_before).' },
+    automatic_billing: { type: 'boolean', description: 'Faturamento automático (exige billing_days_before). Com a integração Asaas ativa na organização, ligar (true) exige o cadastro completo do cliente: endereço (create_client_address), CPF/CNPJ e e-mail financeiro (update_client: social_revenue, email_financial) e a integração Asaas do cliente (só pelo portal).' },
     billing_days_before: { type: ['number', 'null'], description: 'Faturar quantos dias antes do vencimento (0 a 28). Obrigatório com automatic_billing: true.' },
     technical_observations: { type: 'string', description: 'Observações técnicas (até 5000 caracteres).' },
     rider: {
       type: ['object', 'null'],
-      description: 'Aditivo 1.0 do contrato.',
+      description: 'Aditivo 1.0 do contrato. Comum às 3 modalidades: start_date, period, closing_period, due_day, value. Horas e Horas cumulativas: qtd_hours e surplus_hour_value (+ accumulation_cycle em Horas cumulativas). Crédito: internal_value, external_value e remote_value (obrigatórios) e tax (opcional); o início é sempre o dia 1 do mês.',
       properties: {
         start_date: { type: 'string', description: 'Início (YYYY-MM-DD). A API usa o dia 1 do mês informado.' },
         duration: { type: 'number', description: 'Ciclo de reajuste em meses (1 a 120). Sem ele, o ciclo é a vigência.' },
         period: { type: 'number', enum: PERIODS, description: `Ciclo de faturamento ${PERIOD_DESCRIPTION}.` },
         closing_period: { type: 'number', enum: PERIODS, description: `Ciclo de fechamento ${PERIOD_DESCRIPTION}; múltiplo do ciclo de faturamento.` },
-        billing: { type: 'number', enum: [1], description: 'Cobrança postecipada (1), a única aceita em Horas e Horas cumulativas. Padrão: 1.' },
+        billing: { type: 'number', enum: [1], description: 'Cobrança postecipada (1), a única aceita em Crédito, Horas e Horas cumulativas. Padrão: 1.' },
         due_day: { type: 'number', description: 'Dia de vencimento (1 a 28).' },
-        value: { type: 'number', description: 'Valor mensal.' },
+        value: { type: 'number', description: 'Valor mensal (em Crédito: crédito mensal).' },
         discount_value: { type: 'number', description: 'Desconto em valor (R$).' },
-        qtd_hours: { type: 'number', description: 'Horas por ciclo de fechamento (maior que zero).' },
-        surplus_hour_value: { type: 'number', description: 'Valor da hora excedente (≥ 0).' },
+        qtd_hours: { type: 'number', description: 'SÓ Horas e Horas cumulativas (obrigatório lá): horas por ciclo de fechamento (maior que zero).' },
+        surplus_hour_value: { type: 'number', description: 'SÓ Horas e Horas cumulativas (obrigatório lá): valor da hora excedente (≥ 0).' },
+        tax: { type: 'number', description: 'SÓ Crédito: valor adicional mensal (≥ 0, opcional; vazio grava 0).' },
+        internal_value: { type: 'number', description: 'SÓ Crédito (obrigatório lá): valor da hora interna (≥ 0).' },
+        external_value: { type: 'number', description: 'SÓ Crédito (obrigatório lá): valor da hora externa (≥ 0).' },
+        remote_value: { type: 'number', description: 'SÓ Crédito (obrigatório lá): valor da hora remota (≥ 0).' },
         accumulation_cycle: { type: 'number', description: 'SÓ Horas cumulativas (obrigatório lá): ciclo de acúmulo de horas — quantos ciclos de fechamento as horas não usadas valem como crédito. Inteiro de 1 a 120, no máximo o ciclo de reajuste dividido pelo ciclo de fechamento.' },
         description: { type: 'string', description: 'Descrição do aditivo.' }
       }

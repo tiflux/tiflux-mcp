@@ -1,6 +1,6 @@
 /**
  * Slice: delete_contract_notification — exclui um aviso de vencimento/reajuste
- * de contrato de Horas ou Horas cumulativas.
+ * de contrato de Credito, Horas ou Horas cumulativas.
  *
  * Endpoint: DELETE /contracts/{contract_id}/notifications/{id} (via
  * api.deleteContractNotification) → 204.
@@ -13,7 +13,7 @@ const { runContractRequest } = require('../_shared/contractWriteErrors');
 
 const schema = {
   name: 'delete_contract_notification',
-  description: 'Excluir um aviso por e-mail de vencimento/reajuste de um contrato de Horas ou Horas cumulativas. ATENÇÃO — confirme com o usuário antes de chamar: o e-mail deixa de receber os avisos. O ID do aviso aparece em get_contract ("Avisos de vencimento e reajuste", número após "#"). Outras modalidades ainda não são atendidas pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Excluir um aviso por e-mail de vencimento/reajuste de um contrato de Crédito, Horas ou Horas cumulativas. ATENÇÃO — confirme com o usuário antes de chamar: o e-mail deixa de receber os avisos. O ID do aviso aparece em get_contract ("Avisos de vencimento e reajuste", número após "#"). Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

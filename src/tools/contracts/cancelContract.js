@@ -1,5 +1,5 @@
 /**
- * Slice: cancel_contract — cancela um contrato de Horas ou Horas cumulativas em uma data.
+ * Slice: cancel_contract — cancela um contrato de Credito, Horas ou Horas cumulativas em uma data.
  *
  * Endpoint: POST /contracts/{id}/cancel (via api.cancelContract) → 200 objeto contrato.
  * Grava o aditivo de cancelamento, desliga a renovacao automatica e agenda a
@@ -40,7 +40,7 @@ const CANCEL_422 = [
 
 const schema = {
   name: 'cancel_contract',
-  description: 'Cancelar um contrato de Horas ou Horas cumulativas a partir de uma data. ATENÇÃO — confirme com o usuário antes de chamar: grava o aditivo de cancelamento, desliga a renovação automática e agenda a inativação dos deslocamentos para o dia seguinte. A data (cancel_date, YYYY-MM-DD) precisa ficar entre o início e o fim do último aditivo, não pode passar do vencimento e precisa ser igual ou posterior ao último dia faturado (o erro da API informa a data mínima). Não pode haver apontamentos do contrato em tickets abertos. Para desfazer: delete_contract_rider (exclui o aditivo de cancelamento; a renovação automática e os deslocamentos não voltam sozinhos). Outras modalidades ainda não são atendidas pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Cancelar um contrato de Crédito, Horas ou Horas cumulativas a partir de uma data. ATENÇÃO — confirme com o usuário antes de chamar: grava o aditivo de cancelamento, desliga a renovação automática e agenda a inativação dos deslocamentos para o dia seguinte. A data (cancel_date, YYYY-MM-DD) precisa ficar entre o início e o fim do último aditivo, não pode passar do vencimento e precisa ser igual ou posterior ao último dia faturado (o erro da API informa a data mínima). Não pode haver apontamentos do contrato em tickets abertos. Para desfazer: delete_contract_rider (exclui o aditivo de cancelamento; a renovação automática e os deslocamentos não voltam sozinhos). Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

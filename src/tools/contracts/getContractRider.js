@@ -1,5 +1,5 @@
 /**
- * Slice: get_contract_rider — detalhe de um aditivo de contrato de Horas ou Horas cumulativas.
+ * Slice: get_contract_rider — detalhe de um aditivo de contrato de Credito, Horas ou Horas cumulativas.
  *
  * Endpoint: GET /contracts/{contract_id}/riders/{id} (via api.getContractRider).
  * Alem dos campos da listagem traz `editable` (e o ultimo aditivo),
@@ -16,7 +16,7 @@ const { formatRiderDetail } = require('./riderFormat');
 
 const schema = {
   name: 'get_contract_rider',
-  description: 'Buscar o detalhe de um aditivo (adendo) de contrato de Horas ou Horas cumulativas: vigência, valor mensal, desconto, horas por ciclo de fechamento, hora excedente, dia de vencimento, ciclos de faturamento/fechamento/reajuste, vigência e vencimento do contrato, se é editável (só o último aditivo, sem faturamento, aceita update_contract_rider), se tem faturamento e apontamentos, campos alterados e descrição (até 1000 caracteres). IDs de aditivo em list_contract_riders. Outras modalidades ainda não são atendidas pela API. Contrato inativo ou membro de grupo responde "não encontrado". Valores vêm "--" sem a permissão de ver valores. Requer "Visualizar contratos" ou "Gerenciar contratos" + Licença Tickets.',
+  description: 'Buscar o detalhe de um aditivo (adendo) de contrato de Crédito, Horas ou Horas cumulativas: vigência, valor mensal, desconto, horas por ciclo de fechamento e hora excedente (Horas) ou crédito mensal, valor adicional mensal e valor da hora interna/externa/remota (Crédito), dia de vencimento, ciclos de faturamento/fechamento/reajuste, vigência e vencimento do contrato, se é editável (só o último aditivo, sem faturamento, aceita update_contract_rider), se tem faturamento e apontamentos, campos alterados e descrição (até 1000 caracteres). IDs de aditivo em list_contract_riders. Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Contrato inativo ou membro de grupo responde "não encontrado". Valores vêm "--" sem a permissão de ver valores. Requer "Visualizar contratos" ou "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

@@ -1,5 +1,5 @@
 /**
- * Slice: get_contract_file — um arquivo anexado a um contrato de Horas ou Horas cumulativas.
+ * Slice: get_contract_file — um arquivo anexado a um contrato de Credito, Horas ou Horas cumulativas.
  *
  * Endpoint: GET /contracts/{contract_id}/files/{id} (via api.getContractFile).
  * Mesmo formato da listagem; a `url` assinada vale 72 h.
@@ -14,7 +14,7 @@ const { fileMeta, cleanUrl, URL_VALIDITY_NOTE } = require('./listContractFiles')
 
 const schema = {
   name: 'get_contract_file',
-  description: 'Buscar um arquivo anexado a um contrato de Horas ou Horas cumulativas: nome, tipo, tamanho e link assinado para download (válido por 72 h). IDs em list_contract_files. Outras modalidades ainda não são atendidas pela API. Contrato inativo ou membro de grupo responde "não encontrado". Requer "Visualizar contratos" ou "Gerenciar contratos" + Licença Tickets.',
+  description: 'Buscar um arquivo anexado a um contrato de Crédito, Horas ou Horas cumulativas: nome, tipo, tamanho e link assinado para download (válido por 72 h). IDs em list_contract_files. Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Contrato inativo ou membro de grupo responde "não encontrado". Requer "Visualizar contratos" ou "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

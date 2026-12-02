@@ -1,5 +1,5 @@
 /**
- * Slice: create_contract — cria um contrato de Horas ou Horas cumulativas com o aditivo 1.0.
+ * Slice: create_contract — cria um contrato de Crédito, Horas ou Horas cumulativas com o aditivo 1.0.
  *
  * Endpoint: POST /contracts (via api.createContract) → 201 objeto contrato
  * (mesmo formato do GET /contracts/{id}; a resposta reusa o formatter do
@@ -35,7 +35,7 @@ const CONTRACT_BODY_422 = [
   },
   {
     key: 'billing', fragment: 'less than or equal to 1',
-    message: 'Contrato de Horas só aceita cobrança postecipada: `rider.billing` = 1 (ou omita).'
+    message: 'Contratos de Crédito, Horas e Horas cumulativas só aceitam cobrança postecipada: `rider.billing` = 1 (ou omita).'
   }
 ];
 
@@ -45,7 +45,7 @@ const NEXT_STEPS =
 
 const schema = {
   name: 'create_contract',
-  description: 'Criar um contrato de Horas ou Horas cumulativas (chamada de "Horas acumuladas" na documentação da API) com o aditivo 1.0. Obrigatórios: name, client_id, contract_type_id (tipo de modalidade Horas ou Horas cumulativas — list_contract_types) e rider com start_date, period, closing_period, due_day, value, qtd_hours e surplus_hour_value (em Horas cumulativas, também rider.accumulation_cycle — ciclo de acúmulo de horas, 1 a 120, no máximo o ciclo de reajuste dividido pelo ciclo de fechamento); além de contract_duration (vigência, 1 a 120 meses) ou, com vigência indeterminada (contract_duration null), rider.duration (ciclo de reajuste). Ciclos (period/closing_period) aceitam 1, 2, 3, 6 ou 12 meses; o fechamento é múltiplo do faturamento; cobrança só postecipada (billing 1); vencimento dia 1 a 28; billing_days_before 0 a 28, obrigatório com automatic_billing. Horas cumulativas não tem renovação automática (automatic_renewal true é recusado). As regras de calendário são validadas pela API e o erro é traduzido. Avisos (create_contract_notification) e deslocamentos (create_contract_shift) são cadastrados depois, pelas tools próprias. Outras modalidades ainda não são aceitas pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Criar um contrato de Crédito, Horas ou Horas cumulativas (chamada de "Horas acumuladas" na documentação da API) com o aditivo 1.0. Obrigatórios: name, client_id, contract_type_id (tipo de modalidade Crédito, Horas ou Horas cumulativas — list_contract_types) e rider com start_date, period, closing_period, due_day e value; além de contract_duration (vigência, 1 a 120 meses) ou, com vigência indeterminada (contract_duration null), rider.duration (ciclo de reajuste). Por modalidade: Horas e Horas cumulativas exigem rider.qtd_hours e rider.surplus_hour_value (em Horas cumulativas, também rider.accumulation_cycle — ciclo de acúmulo de horas, 1 a 120, no máximo o ciclo de reajuste dividido pelo ciclo de fechamento); Crédito exige rider.internal_value, rider.external_value e rider.remote_value (valor da hora interna, externa e remota, ≥ 0), aceita rider.tax (valor adicional mensal, opcional) e value é o crédito mensal. Em Crédito o início é sempre o dia 1 do mês informado. Ciclos (period/closing_period) aceitam 1, 2, 3, 6 ou 12 meses; o fechamento é múltiplo do faturamento; cobrança só postecipada (billing 1); vencimento dia 1 a 28; billing_days_before 0 a 28, obrigatório com automatic_billing. Com a integração Asaas ativa na organização, automatic_billing true exige o cadastro completo do cliente (endereço, CPF/CNPJ, e-mail financeiro e integração Asaas do cliente). Horas cumulativas não tem renovação automática (automatic_renewal true é recusado). Os obrigatórios por modalidade e as regras de calendário são validados pela API e o erro é traduzido. Avisos (create_contract_notification) e deslocamentos (create_contract_shift) são cadastrados depois, pelas tools próprias. Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são aceitos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: contractBodySchemaProps(),

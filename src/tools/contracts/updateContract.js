@@ -64,7 +64,7 @@ const RIDER_RULES = {
   discount_value: CONTRACT_RIDER_RULES.discount_value,
   qtd_hours: CONTRACT_RIDER_RULES.qtd_hours,
   surplus_hour_value: CONTRACT_RIDER_RULES.surplus_hour_value,
-  tax: { type: 'number', min: 0 }
+  tax: CONTRACT_RIDER_RULES.tax
 };
 const RIDER_FIELDS = Object.keys(RIDER_RULES);
 
@@ -88,7 +88,7 @@ const RIDER_LABELS = {
   discount_value: 'Desconto',
   qtd_hours: 'Horas por ciclo',
   surplus_hour_value: 'Valor da hora excedente',
-  tax: 'Taxa'
+  tax: 'Valor adicional mensal'
 };
 
 const NAME_MAX = 255;
@@ -99,7 +99,7 @@ const MANAGE_PERMISSION_HINT =
 
 const schema = {
   name: 'update_contract',
-  description: 'Editar um contrato individual (PUT parcial — só os campos informados são enviados): cadastro, faturamento e o aditivo vigente. Aceita SOMENTE ID de contrato (o ID de list_contracts kind=contract, linha sem sufixo "· grupo", ou o de get_contract). Grupo de contrato NÃO é editável por esta tool: a API v2 não tem PUT de grupo, e grupo e contrato têm numerações independentes — passar um ID de grupo altera o contrato avulso que tiver o mesmo número. Contrato-membro de grupo Compartilhado também é recusado pela API (422 de modalidade); grupo e membros seguem pelo portal. Campos de cadastro: allow_appointment ("Permitir apontar"; com false, os aditivos do contrato somem de get_ticket_service_types e create_appointment é recusado), permit_appointments_readjustment, automatic_renewal, name e technical_observations. Faturamento: automatic_billing, billing_days_before (0 a 28; obrigatório com automatic_billing true) e billing_in_batch. ATENÇÃO — campos de faturamento e do objeto rider mexem na cobrança do cliente: confirme os valores com o usuário antes de chamar (a resposta mostra o valor anterior ao lado do novo, quando o contrato pôde ser lido antes). Aditivo vigente (objeto rider): due_day (1 a 28), description, value, discount_value e, em Horas, qtd_hours e surplus_hour_value (em Crédito, tax); due_day e description valem mesmo em aditivo já faturado, os valores não. Antes de mudar rider.due_day, automatic_billing ou billing_days_before, rode preview_contract_billing (prévia sem gravar das parcelas que ficariam com data no passado). Contrato cancelado com data passada só aceita os campos de faturamento; contrato vencido não altera automatic_renewal, allow_appointment nem os valores do aditivo. Para mudar valores a partir de uma data, gere um novo aditivo com create_contract_rider. Só contratos de Horas, Horas cumulativas e Crédito são editáveis pela API. Horas cumulativas não tem renovação automática (automatic_renewal true é recusado, salvo se já estiver gravado assim) e o ciclo de acúmulo não muda aqui (use create_contract_rider). Cada campo alterado grava uma linha no histórico do contrato (get_contract_history, prefixo "[API]"). Requer a permissão "Gerenciar contratos" + Licença Tickets.',
+  description: 'Editar um contrato individual (PUT parcial — só os campos informados são enviados): cadastro, faturamento e o aditivo vigente. Aceita SOMENTE ID de contrato (o ID de list_contracts kind=contract, linha sem sufixo "· grupo", ou o de get_contract). Grupo de contrato NÃO é editável por esta tool: a API v2 não tem PUT de grupo, e grupo e contrato têm numerações independentes — passar um ID de grupo altera o contrato avulso que tiver o mesmo número. Contrato-membro de grupo Compartilhado também é recusado pela API (422 de modalidade); grupo e membros seguem pelo portal. Campos de cadastro: allow_appointment ("Permitir apontar"; com false, os aditivos do contrato somem de get_ticket_service_types e create_appointment é recusado), permit_appointments_readjustment, automatic_renewal, name e technical_observations. Faturamento: automatic_billing, billing_days_before (0 a 28; obrigatório com automatic_billing true) e billing_in_batch. Com a integração Asaas ativa na organização, ligar automatic_billing exige o cadastro completo do cliente — endereço (create_client_address), CPF/CNPJ e e-mail financeiro (update_client: social_revenue, email_financial) e a integração Asaas do cliente (só pelo portal); sem isso a API recusa e lista o que falta. ATENÇÃO — campos de faturamento e do objeto rider mexem na cobrança do cliente: confirme os valores com o usuário antes de chamar (a resposta mostra o valor anterior ao lado do novo, quando o contrato pôde ser lido antes). Aditivo vigente (objeto rider): due_day (1 a 28), description, value, discount_value e, em Horas, qtd_hours e surplus_hour_value (em Crédito, tax — valor adicional mensal); due_day e description valem mesmo em aditivo já faturado, os valores não. Os valores-hora de Crédito (internal_value, external_value, remote_value) NÃO são editáveis aqui: use update_contract_rider (último aditivo, sem apontamentos) ou create_contract_rider. Antes de mudar rider.due_day, automatic_billing ou billing_days_before, rode preview_contract_billing (prévia sem gravar das parcelas que ficariam com data no passado). Contrato cancelado com data passada só aceita os campos de faturamento; contrato vencido não altera automatic_renewal, allow_appointment nem os valores do aditivo. Para mudar valores a partir de uma data, gere um novo aditivo com create_contract_rider. Só contratos de Horas, Horas cumulativas e Crédito são editáveis pela API. Horas cumulativas não tem renovação automática (automatic_renewal true é recusado, salvo se já estiver gravado assim) e o ciclo de acúmulo não muda aqui (use create_contract_rider). Cada campo alterado grava uma linha no histórico do contrato (get_contract_history, prefixo "[API]"). Requer a permissão "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -129,7 +129,7 @@ const schema = {
       },
       automatic_billing: {
         type: 'boolean',
-        description: 'Faturamento automático. true exige billing_days_before. Rode preview_contract_billing antes.'
+        description: 'Faturamento automático. true exige billing_days_before e, com Asaas ativo na organização, o cadastro completo do cliente (endereço, CPF/CNPJ, e-mail financeiro e integração Asaas). Rode preview_contract_billing antes.'
       },
       billing_days_before: {
         type: ['number', 'null'],
@@ -149,7 +149,7 @@ const schema = {
           discount_value: { type: 'number', description: 'Desconto em valor (≥ 0).' },
           qtd_hours: { type: 'number', description: 'Horas — horas por ciclo de fechamento (> 0).' },
           surplus_hour_value: { type: 'number', description: 'Horas — valor da hora excedente (≥ 0).' },
-          tax: { type: 'number', description: 'Crédito — taxa.' }
+          tax: { type: 'number', description: 'Crédito — valor adicional mensal (≥ 0).' }
         }
       }
     },

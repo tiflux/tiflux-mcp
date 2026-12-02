@@ -1,5 +1,5 @@
 /**
- * Slice: delete_contract_file — exclui um arquivo anexado a um contrato de Horas ou Horas cumulativas.
+ * Slice: delete_contract_file — exclui um arquivo anexado a um contrato de Credito, Horas ou Horas cumulativas.
  *
  * Endpoint: DELETE /contracts/{contract_id}/files/{id} (via api.deleteContractFile) → 204.
  * 404 arquivo inexistente; 422 contrato inativo. Arquivo nao tem bloqueio por
@@ -13,7 +13,7 @@ const { runContractRequest, contractSubresourceNotFoundHint } = require('../_sha
 
 const schema = {
   name: 'delete_contract_file',
-  description: 'Excluir um arquivo anexado a um contrato de Horas ou Horas cumulativas. ATENÇÃO — operação irreversível: confirme com o usuário antes de chamar. IDs em list_contract_files. Contrato inativo é recusado. Outras modalidades ainda não são atendidas pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Excluir um arquivo anexado a um contrato de Crédito, Horas ou Horas cumulativas. ATENÇÃO — operação irreversível: confirme com o usuário antes de chamar. IDs em list_contract_files. Contrato inativo é recusado. Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

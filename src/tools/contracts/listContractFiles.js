@@ -1,5 +1,5 @@
 /**
- * Slice: list_contract_files — arquivos anexados a um contrato de Horas ou Horas cumulativas.
+ * Slice: list_contract_files — arquivos anexados a um contrato de Credito, Horas ou Horas cumulativas.
  *
  * Endpoint: GET /contracts/{contract_id}/files (via api.listContractFiles).
  * Array puro na ordem de upload, sem paginacao. A `url` e assinada e vale 72 h;
@@ -19,7 +19,7 @@ const URL_VALIDITY_NOTE = '_Links assinados, válidos por 72 h — consulte de n
 
 const schema = {
   name: 'list_contract_files',
-  description: 'Listar os arquivos anexados a um contrato de Horas ou Horas cumulativas, na ordem de upload: ID, nome, tipo, tamanho e link assinado para download (válido por 72 h; no modo compacto o link é omitido — use get_contract_file). Use o ID (#) em get_contract_file e delete_contract_file. Envio de arquivo novo não é suportado pelo MCP (use o portal). Outras modalidades ainda não são atendidas pela API. Contrato inativo ou membro de grupo responde "não encontrado". Requer "Visualizar contratos" ou "Gerenciar contratos" + Licença Tickets.',
+  description: 'Listar os arquivos anexados a um contrato de Crédito, Horas ou Horas cumulativas, na ordem de upload: ID, nome, tipo, tamanho e link assinado para download (válido por 72 h; no modo compacto o link é omitido — use get_contract_file). Use o ID (#) em get_contract_file e delete_contract_file. Envio de arquivo novo não é suportado pelo MCP (use o portal). Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Contrato inativo ou membro de grupo responde "não encontrado". Requer "Visualizar contratos" ou "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

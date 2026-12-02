@@ -1,5 +1,5 @@
 /**
- * Slice: create_contract_shift — cadastra um deslocamento em contrato de Horas ou Horas cumulativas.
+ * Slice: create_contract_shift — cadastra um deslocamento em contrato de Credito, Horas ou Horas cumulativas.
  *
  * Endpoint: POST /contracts/{contract_id}/shifts (via api.createContractShift)
  * → 201 `{id, name, qtd_per_period, value}`. O cliente e o do contrato; o nome
@@ -33,7 +33,7 @@ const CREATE_PERMISSION_HINT =
 
 const schema = {
   name: 'create_contract_shift',
-  description: 'Cadastrar um deslocamento em um contrato de Horas ou Horas cumulativas (cliente = o do contrato): nome (único entre os deslocamentos ativos), valor por deslocamento excedente e quantidade inclusa por período. Os deslocamentos existentes aparecem em get_contract, com o ID (#). Outras modalidades ainda não são atendidas pela API. Requer "Gerenciar contratos" (clientes do seu grupo técnico) ou "Gerenciar deslocamentos" + Licença Tickets; alterar e excluir exigem "Gerenciar deslocamentos".',
+  description: 'Cadastrar um deslocamento em um contrato de Crédito, Horas ou Horas cumulativas (cliente = o do contrato): nome (único entre os deslocamentos ativos), valor por deslocamento excedente e quantidade inclusa por período. Os deslocamentos existentes aparecem em get_contract, com o ID (#). Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" (clientes do seu grupo técnico) ou "Gerenciar deslocamentos" + Licença Tickets; alterar e excluir exigem "Gerenciar deslocamentos".',
   inputSchema: {
     type: 'object',
     properties: {

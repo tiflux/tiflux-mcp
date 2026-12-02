@@ -1,6 +1,6 @@
 /**
  * Slice: update_contract_notification — liga/desliga os gatilhos de um aviso de
- * vencimento/reajuste de contrato de Horas ou Horas cumulativas.
+ * vencimento/reajuste de contrato de Credito, Horas ou Horas cumulativas.
  *
  * Endpoint: PUT /contracts/{contract_id}/notifications/{id} (via
  * api.updateContractNotification) → 200. So `cancellation` e `readjust` sao
@@ -19,7 +19,7 @@ const EDITABLE_RULES = { cancellation: NOTIFICATION_RULES.cancellation, readjust
 
 const schema = {
   name: 'update_contract_notification',
-  description: 'Alterar os gatilhos de um aviso de vencimento/reajuste de um contrato de Horas ou Horas cumulativas: cancellation (aviso de VENCIMENTO do contrato) e readjust (aviso de reajuste). E-mail e antecedência NÃO mudam por aqui — para trocá-los, exclua o aviso (delete_contract_notification) e crie outro (create_contract_notification). O ID do aviso aparece em get_contract ("Avisos de vencimento e reajuste", número após "#"). Outras modalidades ainda não são atendidas pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Alterar os gatilhos de um aviso de vencimento/reajuste de um contrato de Crédito, Horas ou Horas cumulativas: cancellation (aviso de VENCIMENTO do contrato) e readjust (aviso de reajuste). E-mail e antecedência NÃO mudam por aqui — para trocá-los, exclua o aviso (delete_contract_notification) e crie outro (create_contract_notification). O ID do aviso aparece em get_contract ("Avisos de vencimento e reajuste", número após "#"). Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

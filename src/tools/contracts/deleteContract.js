@@ -1,5 +1,5 @@
 /**
- * Slice: delete_contract — exclui um contrato de Horas ou Horas cumulativas (com aditivos e parcelas).
+ * Slice: delete_contract — exclui um contrato de Credito, Horas ou Horas cumulativas (com aditivos e parcelas).
  *
  * Endpoints: GET /contracts/{id} (pre-checagem, para ecoar nome e cliente) +
  * DELETE /contracts/{id} (via api.deleteContract) → 204. Irreversivel. A API
@@ -19,7 +19,7 @@ const DELETE_422 = [
 
 const schema = {
   name: 'delete_contract',
-  description: 'Excluir um contrato de Horas ou Horas cumulativas, com todos os aditivos e parcelas. ATENÇÃO — operação IRREVERSÍVEL: confirme com o usuário (nome e cliente do contrato) antes de chamar. A API recusa contrato já faturado ou com apontamentos (nesses casos, use cancel_contract) e contrato inativo. A resposta repete o nome e o cliente do contrato excluído. Outras modalidades ainda não são atendidas pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Excluir um contrato de Crédito, Horas ou Horas cumulativas, com todos os aditivos e parcelas. ATENÇÃO — operação IRREVERSÍVEL: confirme com o usuário (nome e cliente do contrato) antes de chamar. A API recusa contrato já faturado ou com apontamentos (nesses casos, use cancel_contract) e contrato inativo. A resposta repete o nome e o cliente do contrato excluído. Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

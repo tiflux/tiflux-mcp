@@ -1,5 +1,5 @@
 /**
- * Slice: update_contract_shift — altera um deslocamento de contrato de Horas ou Horas cumulativas.
+ * Slice: update_contract_shift — altera um deslocamento de contrato de Credito, Horas ou Horas cumulativas.
  *
  * Endpoint: PUT /contracts/{contract_id}/shifts/{id} (via api.updateContractShift)
  * → 200. Campos `name`, `value`, `qtd_per_period`, todos opcionais. Exige SO a
@@ -24,7 +24,7 @@ function shiftNotFoundHint(shiftId, contractId) {
 
 const schema = {
   name: 'update_contract_shift',
-  description: 'Alterar um deslocamento de um contrato de Horas ou Horas cumulativas: nome, valor por deslocamento excedente e/ou quantidade inclusa por período (só os campos informados). O ID aparece em get_contract ("Deslocamentos ativos", número após "#"). Deslocamento já excluído não pode ser alterado. Outras modalidades ainda não são atendidas pela API. Requer a permissão "Gerenciar deslocamentos" (só "Gerenciar contratos" não basta) + Licença Tickets.',
+  description: 'Alterar um deslocamento de um contrato de Crédito, Horas ou Horas cumulativas: nome, valor por deslocamento excedente e/ou quantidade inclusa por período (só os campos informados). O ID aparece em get_contract ("Deslocamentos ativos", número após "#"). Deslocamento já excluído não pode ser alterado. Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer a permissão "Gerenciar deslocamentos" (só "Gerenciar contratos" não basta) + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

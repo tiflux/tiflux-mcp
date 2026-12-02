@@ -1,5 +1,5 @@
 /**
- * Slice: update_contract_full — edicao completa de um contrato de Horas ou Horas cumulativas recem-criado.
+ * Slice: update_contract_full — edicao completa de um contrato de Credito, Horas ou Horas cumulativas recem-criado.
  *
  * Endpoint: PUT /contracts/{id}/full (via api.updateContractFull) → 200 objeto contrato.
  * Mesmos campos do create, nenhum obrigatorio; `rider` pode ser null. So para
@@ -25,7 +25,7 @@ const FULL_422 = [
 
 const schema = {
   name: 'update_contract_full',
-  description: 'Edição completa de um contrato de Horas ou Horas cumulativas (todos os campos do create_contract, inclusive cliente e o aditivo 1.0), SÓ para contrato ativo com um único aditivo, sem faturamento, sem apontamentos e não vencido — tipicamente logo após criar. Nenhum campo é obrigatório (só os informados mudam); rider pode ser null; rider.start_date e rider.duration não aceitam null. Troca de client_id exige cliente ativo, da organização e do grupo técnico do agente; troca de contract_type_id só dentro da mesma modalidade (Horas ↔ Horas, Horas cumulativas ↔ Horas cumulativas). Em Horas cumulativas, rider.accumulation_cycle segue as regras do create_contract e automatic_renewal true só é aceito se já estiver gravado assim. Nos outros casos use update_contract (cadastro, faturamento e dia de vencimento/valores do aditivo) ou create_contract_rider (novo aditivo). Outras modalidades ainda não são atendidas pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Edição completa de um contrato de Crédito, Horas ou Horas cumulativas (todos os campos do create_contract, inclusive cliente e o aditivo 1.0), SÓ para contrato ativo com um único aditivo, sem faturamento, sem apontamentos e não vencido — tipicamente logo após criar. Nenhum campo é obrigatório (só os informados mudam); rider pode ser null; rider.start_date e rider.duration não aceitam null. Troca de client_id exige cliente ativo, da organização e do grupo técnico do agente; troca de contract_type_id só dentro da mesma modalidade (Crédito ↔ Crédito, Horas ↔ Horas, Horas cumulativas ↔ Horas cumulativas). Em Crédito, rider aceita tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota); a API ignora rider.start_date (o início de Crédito não muda pela edição completa). Em Horas cumulativas, rider.accumulation_cycle segue as regras do create_contract e automatic_renewal true só é aceito se já estiver gravado assim. Com a integração Asaas ativa na organização, ligar automatic_billing exige o cadastro completo do cliente (endereço, CPF/CNPJ, e-mail financeiro e integração Asaas do cliente). Nos outros casos use update_contract (cadastro, faturamento e dia de vencimento/valores do aditivo) ou create_contract_rider (novo aditivo). Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

@@ -6,6 +6,13 @@
  * Valores monetarios vem "--" sem a permissao de ver valores: `currencyBRL`
  * passa o texto cru. `description` (ate 5000 chars na API) e truncada na
  * listagem e exibida ate DETAIL_DESCRIPTION_MAX no detalhe, com indicador.
+ *
+ * Credito (spec 2026-12-01-contratos-credito-...): a API serializa o aditivo por
+ * modalidade (view `credit` traz `tax`, `internal_value`, `external_value`,
+ * `remote_value`; Horas traz `qtd_hours`/`surplus_hour_value`). O aditivo nao traz
+ * a modalidade, entao a PRESENCA das chaves de valor-hora identifica Credito
+ * (mesmo com "--" sem permissao). Rotulos do portal: "Crédito mensal",
+ * "Valor adicional mensal", "Valor da hora interna/externa/remota".
  */
 
 const { currencyBRL, money, truncate, dateTime, footer } = require('../_shared/format');
@@ -37,6 +44,58 @@ function riderHours(r) {
   return `${r.qtd_hours}${decimal}`;
 }
 
+const CREDIT_HOUR_FIELDS = [
+  ['internal_value', 'Valor da hora interna'],
+  ['external_value', 'Valor da hora externa'],
+  ['remote_value', 'Valor da hora remota']
+];
+
+/**
+ * Aditivo de Credito (view `credit` da API). Validacao viva 2026-12-02: o aditivo de Credito
+ * traz os 3 valores-hora preenchidos (a API recusa vazio) e NAO traz `qtd_hours`. Credito =
+ * algum valor-hora preenchido (numero ou "--" sem permissao) ou, se vierem todos nulos,
+ * chaves de valor-hora presentes sem a chave `qtd_hours` (Horas nunca e lido como Credito
+ * so porque a API passou a serializar `internal_value: null`).
+ */
+function isCreditRider(r) {
+  if (!r || typeof r !== 'object') return false;
+  if (CREDIT_HOUR_FIELDS.some(([field]) => r[field] !== null && r[field] !== undefined)) return true;
+  return CREDIT_HOUR_FIELDS.some(([field]) => field in r) && !('qtd_hours' in r);
+}
+
+/** Trecho compacto de Credito: valores-hora interna/externa/remota (so os presentes). */
+function creditCompactPart(r) {
+  const parts = CREDIT_HOUR_FIELDS
+    .filter(([field]) => r[field] !== undefined)
+    .map(([field, label]) => `${label.replace('Valor da hora ', 'h ')} ${money(r[field], 'compact')}`);
+  return parts.join(' / ') || '—';
+}
+
+/** Trecho compacto da modalidade: valores-hora (Credito) ou horas por ciclo (Horas). */
+function compactModalityPart(r) {
+  return isCreditRider(r) ? creditCompactPart(r) : `${riderHours(r)}h`;
+}
+
+/** Linhas de Credito do detalhe (so as chaves presentes). */
+function creditDetailLines(r) {
+  const lines = [];
+  if (r.tax !== undefined) lines.push(`**Valor adicional mensal:** ${currencyBRL(r.tax)}`);
+  for (const [field, label] of CREDIT_HOUR_FIELDS) {
+    if (r[field] !== undefined) lines.push(`**${label}:** ${currencyBRL(r[field])}`);
+  }
+  return lines;
+}
+
+/** Trecho de Credito da linha de listagem (rich). */
+function creditListPart(r) {
+  const parts = [];
+  if (r.tax !== undefined) parts.push(`valor adicional mensal ${currencyBRL(r.tax)}`);
+  for (const [field, label] of CREDIT_HOUR_FIELDS) {
+    if (r[field] !== undefined) parts.push(`${label.toLowerCase()} ${currencyBRL(r[field])}`);
+  }
+  return parts.join(' · ');
+}
+
 function shortDescription(text, max) {
   if (!text) return '';
   const plain = truncate(String(text), max);
@@ -47,14 +106,18 @@ function shortDescription(text, max) {
 function formatRiderListItem(r, verbosity) {
   if (verbosity === 'compact') {
     const cancelTag = r.cancelled ? ' | cancelamento' : '';
-    return `#${r.id ?? '—'} ${riderLabel(r)} | ${riderPeriod(r)} | ${money(r.value, 'compact')} | ${riderHours(r)}h${cancelTag}\n`;
+    return `#${r.id ?? '—'} ${riderLabel(r)} | ${riderPeriod(r)} | ${money(r.value, 'compact')} | ${compactModalityPart(r)}${cancelTag}\n`;
   }
   const desc = shortDescription(r.description, LIST_DESCRIPTION_MAX);
   const flags = r.cancelled ? ' · **aditivo de cancelamento**' : '';
+  const valuesLine = isCreditRider(r)
+    ? `  Crédito mensal ${currencyBRL(r.value)} · desconto ${discountCell(r.discount_type, r.discount_value)} · ${creditListPart(r)} · ` +
+      `vencimento dia ${r.due_day ?? '—'}`
+    : `  Valor ${currencyBRL(r.value)} · desconto ${discountCell(r.discount_type, r.discount_value)} · horas/ciclo ${riderHours(r)} · ` +
+      `hora excedente ${currencyBRL(r.surplus_hour_value)} · vencimento dia ${r.due_day ?? '—'}${accumulationTag(r)}`;
   const lines = [
     `- **Aditivo ${riderLabel(r)}** (#${r.id ?? '—'}) · ${riderPeriod(r)}${flags}`,
-    `  Valor ${currencyBRL(r.value)} · desconto ${discountCell(r.discount_type, r.discount_value)} · horas/ciclo ${riderHours(r)} · ` +
-      `hora excedente ${currencyBRL(r.surplus_hour_value)} · vencimento dia ${r.due_day ?? '—'}${accumulationTag(r)}`
+    valuesLine
   ];
   if (desc) lines.push(`  ${escapeCell(desc)}`);
   return `${lines.join('\n')}\n`;
@@ -122,16 +185,19 @@ function formatRiderDetail(r, { verbosity, heading, contractId } = {}) {
   const title = heading || riderTitle(r, contractId);
   if (verbosity === 'compact') {
     const editable = r.editable === true ? ' · editável' : '';
-    return `${title}\n${riderPeriod(r)} · ${money(r.value, 'compact')} · ${riderHours(r)}h · venc. dia ${r.due_day ?? '—'}${editable}`;
+    return `${title}\n${riderPeriod(r)} · ${money(r.value, 'compact')} · ${compactModalityPart(r)} · venc. dia ${r.due_day ?? '—'}${editable}`;
   }
+  const credit = isCreditRider(r);
+  const modalityLines = credit
+    ? creditDetailLines(r)
+    : [`**Horas por ciclo de fechamento:** ${riderHours(r)}`, `**Valor da hora excedente:** ${currencyBRL(r.surplus_hour_value)}`];
   return [
     `## ${title}`,
     '',
     `**Vigência:** ${riderPeriod(r)}`,
-    `**Valor mensal:** ${currencyBRL(r.value)}`,
+    `**${credit ? 'Crédito mensal' : 'Valor mensal'}:** ${currencyBRL(r.value)}`,
     `**Desconto:** ${discountCell(r.discount_type, r.discount_value)}`,
-    `**Horas por ciclo de fechamento:** ${riderHours(r)}`,
-    `**Valor da hora excedente:** ${currencyBRL(r.surplus_hour_value)}`,
+    ...modalityLines,
     ...(hasAccumulation(r) ? [`**Ciclo de acúmulo de horas:** ${r.accumulation_cycle} fechamento(s) (por quantos fechamentos as horas não usadas podem ser acumuladas)`] : []),
     `**Dia de vencimento:** ${r.due_day ?? '—'}`,
     `**Ciclo de faturamento:** ${periodLabel(r.period_name)}`,
@@ -157,6 +223,7 @@ module.exports = {
   RIDER_ID_HINT,
   riderLabel,
   riderPeriod,
+  isCreditRider,
   formatRiderListItem,
   formatRiderDetail
 };

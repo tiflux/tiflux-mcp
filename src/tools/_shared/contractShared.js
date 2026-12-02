@@ -291,12 +291,13 @@ function pageBeyondEndMessage(offset, limit, total, unit) {
 }
 
 /** Cabecalho comum do bloco "Último aditivo" (titulo, numero/versao, vencimento, valor mensal). */
-function lastRiderHeaderLines(lastRider) {
+/** `valueLabel`: rotulo do `value` (em Credito o portal chama de "Crédito mensal"). */
+function lastRiderHeaderLines(lastRider, valueLabel = 'Valor mensal') {
   return [
     '### Último aditivo',
     `- Número: ${lastRider.rider_number ?? '—'} · versão ${lastRider.release ?? '—'}`,
     `- Vencimento: dia ${lastRider.due_day ?? '—'}`,
-    `- Valor mensal: ${currencyBRL(lastRider.value)}`
+    `- ${valueLabel}: ${currencyBRL(lastRider.value)}`
   ];
 }
 

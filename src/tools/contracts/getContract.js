@@ -37,7 +37,7 @@ const {
 
 const schema = {
   name: 'get_contract',
-  description: 'Buscar o detalhe de um contrato individual (nao-Compartilhado) pelo ID: nome, cliente, tipo de contrato (nome + modalidade), situação (ativo/inativo/expirado/cancelado/cancelamento agendado, faturado, com apontamentos), expiração, duração, renovação automática, permite apontar (se o contrato aceita apontamento: com "Não", os aditivos dele somem de get_ticket_service_types e create_appointment é recusado), permite apontamento pendente de reajuste, faturamento (automático com N dias, ou em lote), lembretes de consumo (um alerta por linha: escopo contrato e/ou deslocamentos, percentuais e e-mails), observações técnicas, datas de criação/atualização e o último aditivo (número, versão, vencimento, valor, desconto, descrição, período de fechamento, periodicidade, cobrança, e campos específicos por modalidade quando presentes no payload — franquia de horas e valor da hora excedente em Horas/Horas cumulativas, franquia de atendimentos em Por atendimento, valores externo/interno/remoto em Crédito, limite de equipamentos em Livre — e itens, quando aplicável). Também traz avisos de vencimento e reajuste (e-mail, dias antes), deslocamentos ativos (valor e quantidade inclusa no período; valor "--" sem a permissão de valores), anexos (nome, tipo, tamanho e link temporário) e a modalidade de faturamento quando difere do tipo atual. O detalhe só traz o ÚLTIMO aditivo — para aditivos anteriores (valor e início de cada um, inclusive os excluídos), use get_contract_history. Para saber quanto do contrato já foi consumido e o saldo por ciclo de faturamento, use get_contract_usage. Atenção: um contrato que é MEMBRO de um grupo de contrato (modalidade Compartilhado) responde 404 aqui mesmo que o ID exista — use get_contract_group nesse caso (o campo `kind` de list_contracts indica qual rota usar: "contract" → get_contract, "contract_group" → get_contract_group). Campos monetários do aditivo vêm "--" sem a permissão "Visualizar valores dos tickets". Requer permissão "Visualizar contratos" + Licença Tickets.',
+  description: 'Buscar o detalhe de um contrato individual (nao-Compartilhado) pelo ID: nome, cliente, tipo de contrato (nome + modalidade), situação (ativo/inativo/expirado/cancelado/cancelamento agendado, faturado, com apontamentos), expiração, duração, renovação automática, permite apontar (se o contrato aceita apontamento: com "Não", os aditivos dele somem de get_ticket_service_types e create_appointment é recusado), permite apontamento pendente de reajuste, faturamento (automático com N dias, ou em lote), lembretes de consumo (um alerta por linha: escopo contrato e/ou deslocamentos, percentuais e e-mails), observações técnicas, datas de criação/atualização e o último aditivo (número, versão, vencimento, valor, desconto, descrição, período de fechamento, periodicidade, cobrança, e campos específicos por modalidade quando presentes no payload — franquia de horas e valor da hora excedente em Horas/Horas cumulativas, franquia de atendimentos em Por atendimento, crédito mensal, valor adicional mensal e valor da hora interna/externa/remota em Crédito, limite de equipamentos em Livre — e itens, quando aplicável). Também traz avisos de vencimento e reajuste (e-mail, dias antes), deslocamentos ativos (valor e quantidade inclusa no período; valor "--" sem a permissão de valores), anexos (nome, tipo, tamanho e link temporário) e a modalidade de faturamento quando difere do tipo atual. O detalhe só traz o ÚLTIMO aditivo — para aditivos anteriores (valor e início de cada um, inclusive os excluídos), use get_contract_history. Para saber quanto do contrato já foi consumido e o saldo por ciclo de faturamento, use get_contract_usage. Atenção: um contrato que é MEMBRO de um grupo de contrato (modalidade Compartilhado) responde 404 aqui mesmo que o ID exista — use get_contract_group nesse caso (o campo `kind` de list_contracts indica qual rota usar: "contract" → get_contract, "contract_group" → get_contract_group). Campos monetários do aditivo vêm "--" sem a permissão "Visualizar valores dos tickets". Requer permissão "Visualizar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -129,13 +129,18 @@ function ticketRiderLines(lastRider) {
   return lines;
 }
 
-/** Crédito. */
+/** Crédito (rótulos do portal: "Valor da hora interna/externa/remota"). */
 function creditRiderLines(lastRider) {
   const lines = [];
-  if (lastRider.external_value != null) lines.push(`- Valor externo: ${currencyBRL(lastRider.external_value)}`);
-  if (lastRider.internal_value != null) lines.push(`- Valor interno: ${currencyBRL(lastRider.internal_value)}`);
-  if (lastRider.remote_value != null) lines.push(`- Valor remoto: ${currencyBRL(lastRider.remote_value)}`);
+  if (lastRider.internal_value != null) lines.push(`- Valor da hora interna: ${currencyBRL(lastRider.internal_value)}`);
+  if (lastRider.external_value != null) lines.push(`- Valor da hora externa: ${currencyBRL(lastRider.external_value)}`);
+  if (lastRider.remote_value != null) lines.push(`- Valor da hora remota: ${currencyBRL(lastRider.remote_value)}`);
   return lines;
+}
+
+/** Modalidade Crédito (`contract_type.modality` "Credit"; sem diferenciar maiúsculas, por garantia). */
+function isCreditModality(modality) {
+  return typeof modality === 'string' && modality.trim().toLowerCase() === 'credit';
 }
 
 /** Livre. */
@@ -146,16 +151,16 @@ function freeRiderLines(lastRider) {
   return lines;
 }
 
-function formatLastRiderRich(lastRider) {
+function formatLastRiderRich(lastRider, modality) {
   if (!lastRider) return '*Nenhum aditivo encontrado.*\n';
   const descricao = lastRider.description ? truncate(lastRider.description, 800) : '—';
   // `tax` nao aparece no exemplo da Swagger de GET /contracts/{id} (aparece no
   // de contract-groups); mantido defensivo — so renderiza se a API mandar.
-  const taxLine = lastRider.tax !== undefined ? [`- Taxa: ${currencyBRL(lastRider.tax)}`] : [];
+  const taxLine = lastRider.tax !== undefined ? [`- Valor adicional mensal: ${currencyBRL(lastRider.tax)}`] : [];
   const createdByLine = lastRider.created_by?.name ? [`- Criado por: ${lastRider.created_by.name}`] : [];
 
   const lines = [
-    ...lastRiderHeaderLines(lastRider),
+    ...lastRiderHeaderLines(lastRider, isCreditModality(modality) ? 'Crédito mensal' : 'Valor mensal'),
     ...taxLine,
     `- Desconto: ${discountCell(lastRider.discount_type, lastRider.discount_value)}`,
     ...commonRiderLines(lastRider),
@@ -233,7 +238,7 @@ function formatContract(contract, verbosity) {
     ...billingModalityLine(contract),
     ...contractExtrasLines(contract),
     '',
-    formatLastRiderRich(contract.last_rider)
+    formatLastRiderRich(contract.last_rider, contract.contract_type?.modality)
   ];
 
   if (observacoes) lines.push(`**Observações técnicas:** ${observacoes}`);

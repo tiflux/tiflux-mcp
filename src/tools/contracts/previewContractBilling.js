@@ -1,6 +1,6 @@
 /**
  * Slice: preview_contract_billing — previa (sem gravar) do impacto de mudar o
- * dia de vencimento ou o faturamento automatico de um contrato de Horas ou Horas cumulativas.
+ * dia de vencimento ou o faturamento automatico de um contrato de Credito, Horas ou Horas cumulativas.
  *
  * Endpoint: POST /contracts/{id}/billing-preview (via api.previewContractBilling) → 200.
  * Corpo opcional: due_day (1..28), automatic_billing, billing_days_before (0..28).
@@ -30,7 +30,7 @@ const PREVIEW_RULES = {
 
 const schema = {
   name: 'preview_contract_billing',
-  description: 'Prévia, SEM GRAVAR nada, do impacto nas parcelas de um contrato de Horas ou Horas cumulativas ao mudar o dia de vencimento (due_day) e/ou o faturamento automático (automatic_billing, billing_days_before). Lista os ciclos afetados (vencimento atual → novo, nova data de faturamento) e destaca os que ficariam com vencimento ou faturamento no PASSADO. Rode antes de update_contract com rider.due_day, automatic_billing ou billing_days_before. Sem nenhum campo, a prévia usa a configuração atual. Contrato inativo ou membro de grupo responde "não encontrado". Outras modalidades ainda não são atendidas pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Prévia, SEM GRAVAR nada, do impacto nas parcelas de um contrato de Crédito, Horas ou Horas cumulativas ao mudar o dia de vencimento (due_day) e/ou o faturamento automático (automatic_billing, billing_days_before). Lista os ciclos afetados (vencimento atual → novo, nova data de faturamento) e destaca os que ficariam com vencimento ou faturamento no PASSADO. Rode antes de update_contract com rider.due_day, automatic_billing ou billing_days_before. Sem nenhum campo, a prévia usa a configuração atual. Contrato inativo ou membro de grupo responde "não encontrado". Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

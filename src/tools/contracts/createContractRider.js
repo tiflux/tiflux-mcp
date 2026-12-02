@@ -1,5 +1,5 @@
 /**
- * Slice: create_contract_rider — gera um novo aditivo em contrato de Horas ou Horas cumulativas.
+ * Slice: create_contract_rider — gera um novo aditivo em contrato de Credito, Horas ou Horas cumulativas.
  *
  * Endpoint: POST /contracts/{contract_id}/riders (via api.createContractRider) → 201.
  * O que nao for enviado e copiado do ultimo aditivo. Tipos:
@@ -11,6 +11,7 @@
  *     ausente = mantem.
  * Reajuste: enviar os valores ja reajustados.
  * Horas cumulativas: `accumulation_cycle` aceito nos tres tipos (unica rota que muda o ciclo).
+ * Credito: `tax` e valores-hora (`internal_value`/`external_value`/`remote_value`); a API grava o inicio no dia 1.
  */
 
 const { textResponse } = require('../_shared/response');
@@ -31,6 +32,10 @@ const NEW_RIDER_RULES = {
   discount_value: CONTRACT_RIDER_RULES.discount_value,
   qtd_hours: CONTRACT_RIDER_RULES.qtd_hours,
   surplus_hour_value: CONTRACT_RIDER_RULES.surplus_hour_value,
+  tax: CONTRACT_RIDER_RULES.tax,
+  internal_value: CONTRACT_RIDER_RULES.internal_value,
+  external_value: CONTRACT_RIDER_RULES.external_value,
+  remote_value: CONTRACT_RIDER_RULES.remote_value,
   accumulation_cycle: CONTRACT_RIDER_RULES.accumulation_cycle,
   description: CONTRACT_RIDER_RULES.description
 };
@@ -54,22 +59,26 @@ const PERIOD_TEXT = `em meses (${PERIODS.join(', ')})`;
 
 const schema = {
   name: 'create_contract_rider',
-  description: 'Gerar um novo aditivo (adendo) em um contrato de Horas ou Horas cumulativas. O que não for informado é copiado do último aditivo. Em Horas cumulativas, accumulation_cycle (ciclo de acúmulo de horas) é aceito nos três tipos e é o único jeito de mudar o ciclo. rider_type: "during_contract" = durante a vigência, mesmo número com versão nova (ex.: 1.0 → 1.1), exige start_date (vale o mês; o dia vem do último aditivo); "end_of_cycle" = no fim do ciclo de reajuste, próximo número (ex.: 1.x → 2.0), a partir do dia seguinte ao fim do último aditivo — só quando o ciclo de reajuste é diferente da vigência e antes do vencimento; "due_date_new" = no vencimento do contrato, próximo número, a partir do dia seguinte ao vencimento — aceita contract_duration para a nova vigência (null = indeterminada; omitido = mantém). Para reajuste, envie os valores já reajustados (list_contract_readjustments mostra os pendentes). Contrato cancelado, inativo ou sem aditivo é recusado; contrato vencido só aceita aditivo com reajuste pendente. Outras modalidades ainda não são atendidas pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Gerar um novo aditivo (adendo) em um contrato de Crédito, Horas ou Horas cumulativas. O que não for informado é copiado do último aditivo. Em Crédito, aceita tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota), e o aditivo sempre começa no dia 1 do mês (inclusive em during_contract). Em Horas cumulativas, accumulation_cycle (ciclo de acúmulo de horas) é aceito nos três tipos e é o único jeito de mudar o ciclo. rider_type: "during_contract" = durante a vigência, mesmo número com versão nova (ex.: 1.0 → 1.1), exige start_date (vale o mês; o dia vem do último aditivo); "end_of_cycle" = no fim do ciclo de reajuste, próximo número (ex.: 1.x → 2.0), a partir do dia seguinte ao fim do último aditivo — só quando o ciclo de reajuste é diferente da vigência e antes do vencimento; "due_date_new" = no vencimento do contrato, próximo número, a partir do dia seguinte ao vencimento — aceita contract_duration para a nova vigência (null = indeterminada; omitido = mantém). Para reajuste, envie os valores já reajustados (list_contract_readjustments mostra os pendentes). Contrato cancelado, inativo ou sem aditivo é recusado; contrato vencido só aceita aditivo com reajuste pendente. Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
       contract_id: { type: 'number', description: 'ID do contrato (list_contracts). Inteiro positivo, obrigatório.' },
       rider_type: { type: 'string', enum: RIDER_TYPES, description: 'during_contract (versão nova do mesmo aditivo), end_of_cycle (fim do ciclo de reajuste) ou due_date_new (no vencimento). Obrigatório.' },
-      start_date: { type: 'string', description: 'Início (YYYY-MM-DD). Obrigatório e aceito SÓ em during_contract.' },
+      start_date: { type: 'string', description: 'Início (YYYY-MM-DD). Obrigatório e aceito SÓ em during_contract. Em Crédito, vale o dia 1 do mês informado.' },
       contract_duration: { type: ['number', 'null'], description: 'Nova vigência em meses (1 a 120), SÓ em due_date_new. null = indeterminada; omitido = mantém a vigência atual.' },
       duration: { type: 'number', description: 'Ciclo de reajuste em meses (1 a 120).' },
       period: { type: 'number', enum: PERIODS, description: `Ciclo de faturamento ${PERIOD_TEXT}.` },
       closing_period: { type: 'number', enum: PERIODS, description: `Ciclo de fechamento ${PERIOD_TEXT}.` },
       due_day: { type: 'number', description: 'Dia de vencimento (1 a 28).' },
-      value: { type: 'number', description: 'Valor mensal (≥ 0).' },
+      value: { type: 'number', description: 'Valor mensal (≥ 0; em Crédito: crédito mensal).' },
       discount_value: { type: 'number', description: 'Desconto em valor (≥ 0).' },
-      qtd_hours: { type: 'number', description: 'Horas por ciclo de fechamento (> 0).' },
-      surplus_hour_value: { type: 'number', description: 'Valor da hora excedente (≥ 0).' },
+      qtd_hours: { type: 'number', description: 'SÓ Horas e Horas cumulativas: horas por ciclo de fechamento (> 0).' },
+      surplus_hour_value: { type: 'number', description: 'SÓ Horas e Horas cumulativas: valor da hora excedente (≥ 0).' },
+      tax: { type: 'number', description: 'SÓ Crédito: valor adicional mensal (≥ 0).' },
+      internal_value: { type: 'number', description: 'SÓ Crédito: valor da hora interna (≥ 0).' },
+      external_value: { type: 'number', description: 'SÓ Crédito: valor da hora externa (≥ 0).' },
+      remote_value: { type: 'number', description: 'SÓ Crédito: valor da hora remota (≥ 0).' },
       accumulation_cycle: { type: 'number', description: 'SÓ Horas cumulativas: ciclo de acúmulo de horas (1 a 120, no máximo o ciclo de reajuste dividido pelo ciclo de fechamento). Aceito nos três rider_type; é o único jeito de mudar o ciclo (update_contract_rider não aceita).' },
       description: { type: 'string', description: 'Descrição do aditivo (até 5000 caracteres).' }
     },
