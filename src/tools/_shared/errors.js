@@ -134,7 +134,7 @@ const API_ERROR_HINTS = [
   },
   {
     pattern: /requires a services catalog item/i,
-    hint: 'A mesa exige item de catálogo: chame search_catalog_item com o desk_id e informe services_catalogs_item_id.'
+    hint: 'A mesa exige item de catálogo: chame search_catalog_item com o desk_id (lista os itens; use search para filtrar) e informe services_catalogs_item_id.'
   },
   {
     // Texto confirmado no api_rails (locale service_desk/ticket.stage_id.cant_update_to_first_stage).
@@ -171,7 +171,7 @@ const API_ERROR_HINTS = [
   },
   {
     pattern: /not possible to close (a|this) ticket without a catalog item/i,
-    hint: 'Defina o item de catálogo com update_ticket (services_catalogs_item_id ou catalog_item_name; itens em search_catalog_item) e feche de novo.'
+    hint: 'Defina o item de catálogo com update_ticket (services_catalogs_item_id ou catalog_item_name; os itens saem de search_catalog_item com o desk_id do ticket) e feche de novo.'
   },
   {
     pattern: /required checklists not filled/i,

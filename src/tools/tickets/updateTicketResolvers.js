@@ -183,7 +183,7 @@ async function resolveCatalogItemByName(api, deskId, itemName) {
     return {
       error: errorResponse(
         `**Nenhum item de catalogo encontrado na mesa ${deskId}**\n\n` +
-        `*Verifique se a mesa possui itens de catalogo configurados.*`
+        `**Como resolver:** a mesa não tem itens de catálogo selecionáveis; veja os catálogos vinculados com list_desk_services_catalogs.`
       )
     };
   }
@@ -194,7 +194,7 @@ async function resolveCatalogItemByName(api, deskId, itemName) {
     return {
       error: errorResponse(
         `**Item de catalogo "${itemName}" nao encontrado**\n\n` +
-        `*Verifique se o nome esta correto ou use services_catalogs_item_id diretamente.*`
+        `**Como resolver:** chame search_catalog_item com desk_id ${deskId} para ver os itens da mesa e informe services_catalogs_item_id, ou ajuste o catalog_item_name.`
       )
     };
   }

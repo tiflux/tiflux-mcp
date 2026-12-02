@@ -235,7 +235,7 @@ async function execute(args, { api }) {
       if (catalogItems.length === 0) {
         return errorResponse(
           `**Nenhum item de catalogo encontrado na mesa ${finalDeskId}**\n\n` +
-          `*Verifique se a mesa possui itens de catalogo configurados.*`
+          `**Como resolver:** a mesa não tem itens de catálogo selecionáveis; veja os catálogos vinculados com list_desk_services_catalogs.`
         );
       }
 

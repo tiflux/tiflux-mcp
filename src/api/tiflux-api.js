@@ -2808,8 +2808,8 @@ class TiFluxAPI {
   async searchCatalogItems(deskId, filters = {}) {
     const params = new URLSearchParams();
 
-    const offset = filters.offset || 1;
-    const limit = Math.min(filters.limit || 20, 200);
+    const offset = Math.max(1, Number.parseInt(filters.offset, 10) || 1);
+    const limit = Math.min(200, Math.max(1, Number.parseInt(filters.limit, 10) || 20));
     params.append('offset', offset);
     params.append('limit', limit);
 
@@ -2817,7 +2817,7 @@ class TiFluxAPI {
     if (filters.catalog_id) params.append('catalog_id', filters.catalog_id);
     if (filters.name) params.append('name', filters.name);
 
-    return await this.makeRequest(`/desks/${deskId}/services-catalogs-items?${params.toString()}`);
+    return this._attachTotalItems(await this.makeRequest(`/desks/${deskId}/services-catalogs-items?${params.toString()}`));
   }
 
   /**

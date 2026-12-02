@@ -311,7 +311,7 @@ As linhas `**Código:**` e `**Mensagem:**` não mudam de formato. Hoje a dica au
 | `There must be at least one internal communication to close this ticket` (v2.79.0, mesa interna) | registre uma comunicação interna com `create_internal_communication` |
 | `Can't close ticket in first stage` | mova o ticket de estágio com `update_ticket` (`stage_name`) |
 | `The ticket cannot be closed without a responsible` | defina `responsible_id`/`responsible_name` no `update_ticket` |
-| `It is not possible to close this ticket without a catalog item` | defina `services_catalogs_item_id`/`catalog_item_name` (`search_catalog_item`) |
+| `It is not possible to close this ticket without a catalog item` | defina `services_catalogs_item_id`/`catalog_item_name` (`search_catalog_item` com o `desk_id` do ticket lista os itens) |
 | `There are required checklists not filled` | `get_ticket_checklists` + `update_ticket_checklist_item` |
 | `Unable to close ticket with stopped SLA` (ou `paused SLA`) | retome com `update_ticket { stopped: false }` |
 | `Can't close/cancel ticket with active equipment loans` | devolva o empréstimo de equipamento pela interface do TiFlux |
@@ -1662,7 +1662,7 @@ Search for stages of a specific desk to use in ticket updates.
 ```
 
 ### search_catalog_item
-Search for service catalog items by free-text term or by name/filter within a specific desk. Use `search` to explore items by keyword (server-side, matches catalog name, area name, or item name). Use `catalog_item_name` to locate a specific item by name (client-side, collapses to single detail when exactly 1 match).
+List or search the service catalog items selectable in tickets of a specific desk. With only the desk (`desk_id` or `desk_name`) it lists all the desk's items, paginated. Use `search` to explore items by keyword (server-side, matches catalog name, area name, or item name). Use `catalog_item_name` to locate a specific item by name (client-side, collapses to single detail when exactly 1 match). `area_id`/`catalog_id` narrow the scope. When the desk has no items, the answer says so and points to `list_desk_services_catalogs`.
 
 > **Disambiguation:** this tool is desk-scoped (items selectable in tickets of a specific desk). To list items for a specific catalog **area** across the whole organization (CRUD management), use `list_services_catalog_items`. To list catalogs org-wide, use `list_services_catalogs`.
 
@@ -1676,10 +1676,44 @@ Search for service catalog items by free-text term or by name/filter within a sp
 - `limit` (number, optional): Results per page (default: 20, max: 200)
 - `offset` (number, optional): Page number (default: 1)
 
-**Note:** At least one of `desk_id` or `desk_name` must be provided, along with at least one of `search`, `catalog_item_name`, `area_id`, or `catalog_id`.
+**Note:** `desk_id` or `desk_name` is required; `search`, `catalog_item_name`, `area_id` and `catalog_id` are all optional (`search` wins over `catalog_item_name` when both are given).
 
-**New in v2.70.0 — actionable validation errors:** a call without the desk, or without any search criterion, now answers with `**❌ Erro ao buscar item de catálogo**` + `**Problema:**` + `**Como resolver:**` (pointing to `list_desks` / `get_desk`), before the API is called (before: a single line `Erro ao buscar item de catalogo: desk_id ou desk_name e obrigatorio...`). Search results (no item found, several items found) and API errors keep the single-line format. See [Formato de erros](#formato-de-erros).
+**New in v2.80.0 — list by desk alone, totals and empty-desk diagnosis:**
+- **Desk alone lists everything:** `{ "desk_id": 15374 }` lists all the desk's items (before: validation error "falta o critério de busca").
+- **Pagination footer:** listings keep the same header and item lines; when the desk/filter has more items than the page (total from `X-Total-Items`; without it, when the page is full), the `📊 Paginação` block is appended with the total and the next `offset`.
+- **Compact output:** with `verbosity` compact (header `x-tiflux-verbosity: compact` or `TIFLUX_MCP_VERBOSITY=compact`), one line per item keeping the IDs: `- Name (ID: n) · Area (ID: a) · Catalog (ID: c)`. Without explicit verbosity, compact turns on automatically only above 50 items in the page (with a notice); up to 50 the output is unchanged. Responses are capped at ~40k characters, cut at an item boundary with a continuation line.
+- **Empty results explain why** (first line unchanged, still `isError`):
+  - desk alone (or only `catalog_item_name`) with no items → `A mesa N não tem itens de catálogo selecionáveis; veja os catálogos vinculados com list_desk_services_catalogs.`
+  - `search` with no match → the MCP checks the desk's total (1 extra lightweight request): `A mesa N não tem itens…` when it is 0, or `A mesa N tem T itens de catálogo; chame search_catalog_item só com a mesa (desk_id: N) para listá-los.`
+  - `area_id`/`catalog_id` with no items → `Para ver todos os itens da mesa, chame search_catalog_item só com a mesa.`
+- **Page past the end** (`offset` > 1, empty page, but `X-Total-Items` > 0 — also with `search`/filters) is not an error and has no empty-desk diagnosis: `Nenhum item de catalogo nesta página (offset: 5): a página está além do fim.` + `A mesa N tem T itens de catálogo; com limit L, a última página é offset: P. Use offset de 1 a P.`
+  - Without `X-Total-Items` and `offset` > 1, an empty page is also not an error and never claims the desk is empty: `Nenhum item de catalogo nesta página (offset: N): a página pode estar além do fim. Use offset: 1 para ver o início da lista.`
+  - The empty-desk diagnosis is never given when `X-Total-Items` > 0.
+- **Unknown total:** without `X-Total-Items`, a full page (`items == limit`) still shows the pagination footer with the next `offset`.
+- Items with a missing area or catalog are listed with `N/A` instead of failing the whole response.
 
+**New in v2.70.0 — actionable validation errors:** a call without the desk now answers with `**❌ Erro ao buscar item de catálogo**` + `**Problema:**` + `**Como resolver:**` (pointing to `list_desks` / `get_desk`), before the API is called (before: a single line `Erro ao buscar item de catalogo: desk_id ou desk_name e obrigatorio...`). Search results (no item found, several items found) and API errors keep the single-line format. See [Formato de erros](#formato-de-erros). (Since v2.80.0 a call with the desk but no search criterion lists the desk's items instead of failing.)
+
+**Example — list all items of a desk:**
+```json
+{
+  "desk_id": 15374,
+  "limit": 50
+}
+```
+
+Response:
+```
+Itens de catalogo encontrados (2):
+
+- Reset de senha (ID: 11)
+  Area: Infraestrutura (ID: 1)
+  Catalogo: TI (ID: 2)
+
+- Instalacao (ID: 12)
+  Area: Suporte (ID: 3)
+  Catalogo: Atendimento (ID: 4)
+```
 
 **Example — free-text search (recommended for exploration):**
 ```json
@@ -5060,7 +5094,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /desks/{id}/priorities` - Get desk priorities (`list_desk_priorities`, `update_ticket` priority_name resolution, `list_tickets` priority_name resolution)
 - `GET /desks/{id}/services-catalogs` - Get desk service catalogs (`list_desk_services_catalogs`)
 - `GET /desks/{id}/stages` - Get desk stages (`list_tickets`/`update_ticket` request `limit=200` when resolving `stage_name`)
-- `GET /desks/{id}/services-catalogs-items` - Get service catalog items (supports `?name` for server-side search by catalog/area/item name; used by `search_catalog_item` and `list_tickets` `catalog_query` resolver)
+- `GET /desks/{id}/services-catalogs-items` - Get service catalog items (without filters lists all the desk's items, total in `X-Total-Items`; supports `?name` for server-side search by catalog/area/item name; used by `search_catalog_item` and `list_tickets` `catalog_query` resolver)
 - `POST /tickets/{ticket_number}/internal_communications` - Create internal communication
 - `GET /tickets/{ticket_number}/internal_communications` - List internal communications
 - `GET /tickets/{ticket_number}/internal_communications/{id}` - Get specific internal communication
