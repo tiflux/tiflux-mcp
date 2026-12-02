@@ -5131,6 +5131,9 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 
 Requisitos: Node.js >= 22. Recomendamos Node >= 22.23.4 (ou >= 24.22.1) — patch de segurança do Node.js de 21/10/2026.
 
+> [!NOTE]
+> **v2.77.0:** o pacote passou a usar o SDK MCP v2 (`@modelcontextprotocol/server`) no lugar de `@modelcontextprotocol/sdk` 1.x. Nada muda para quem usa: mesmas tools, mesmo handshake (protocolo até `2025-11-25`) e mesma configuração. Único detalhe observável no servidor hospedado: `tools/call` com `params` malformados (`name` ausente ou não-string, `arguments` não-objeto) passou a responder `-32602` (InvalidParams) em vez de `-32603`, igual ao modo local.
+
 > [!WARNING]
 > **Mudança de compatibilidade (v2.58.0):** o suporte a Node 18 e 20 (fim de vida, sem patches de segurança) foi removido; o `engines` agora exige Node >= 22.
 

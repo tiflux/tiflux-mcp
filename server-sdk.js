@@ -11,12 +11,8 @@
  * - Error handling robusto
  */
 
-const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
-const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
-const {
-  CallToolRequestSchema,
-  ListToolsRequestSchema
-} = require('@modelcontextprotocol/sdk/types.js');
+const { Server } = require('@modelcontextprotocol/server');
+const { StdioServerTransport } = require('@modelcontextprotocol/server/stdio');
 
 // Core components
 const Container = require('./src/core/Container');
@@ -106,74 +102,86 @@ class TifluxMCPServerV2 {
   }
 
   /**
-   * Setup dos handlers MCP — delega schemas e roteamento ao registry.
+   * Setup dos handlers MCP — o Server do SDK delega a listTools/callTool.
    */
   setupHandlers() {
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => {
-      this.logger.debug('Listing available tools');
-      return { tools: this.registry.getTools() };
+    this.server.setRequestHandler('tools/list', () => this.listTools());
+    this.server.setRequestHandler('tools/call', (request) =>
+      this.callTool(request.params.name, request.params.arguments)
+    );
+  }
+
+  /**
+   * tools/list — schemas vindos do registry.
+   */
+  async listTools() {
+    this.logger.debug('Listing available tools');
+    return { tools: this.registry.getTools() };
+  }
+
+  /**
+   * tools/call — roteado pelo registry, com log por nivel de erro.
+   * @param {string} name - Nome da tool
+   * @param {Object} [args] - Argumentos da tool
+   */
+  async callTool(name, args) {
+    const requestId = Math.random().toString(36).substring(7);
+
+    const timer = this.logger.startTimer(`tool_${name}_${requestId}`);
+
+    this.logger.info('Tool execution started', {
+      requestId,
+      toolName: name,
+      hasArguments: !!args && Object.keys(args).length > 0
     });
 
-    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
-      const { name, arguments: args } = request.params;
-      const requestId = Math.random().toString(36).substring(7);
+    try {
+      const result = await this.registry.execute(name, args);
 
-      const timer = this.logger.startTimer(`tool_${name}_${requestId}`);
+      timer();
 
-      this.logger.info('Tool execution started', {
-        requestId,
-        toolName: name,
-        hasArguments: !!args && Object.keys(args).length > 0
-      });
-
-      try {
-        const result = await this.registry.execute(name, args);
-
-        timer();
-
-        // Validacao de input volta como resposta isError (o agente le e corrige), nao
-        // como excecao: o warn sai daqui, com o requestId.
-        const invalidInput = validationFailure(result);
-        if (invalidInput) {
-          this.logger.warn('Tool input validation failed', {
-            requestId,
-            toolName: name,
-            error: invalidInput,
-            errorType: 'validation'
-          });
-          return result;
-        }
-
-        this.logger.info('Tool execution completed successfully', {
+      // Validacao de input volta como resposta isError (o agente le e corrige), nao
+      // como excecao: o warn sai daqui, com o requestId.
+      const invalidInput = validationFailure(result);
+      if (invalidInput) {
+        this.logger.warn('Tool input validation failed', {
           requestId,
           toolName: name,
-          hasResult: !!result
+          error: invalidInput,
+          errorType: 'validation'
         });
-
         return result;
-
-      } catch (error) {
-        timer();
-
-        if (isValidationError(error)) {
-          this.logger.warn('Tool input validation failed', {
-            requestId,
-            toolName: name,
-            error: error.message,
-            errorType: 'validation'
-          });
-        } else {
-          this.logger.error('Tool execution failed', {
-            requestId,
-            toolName: name,
-            error: error.message,
-            stack: error.stack
-          });
-        }
-
-        throw error;
       }
-    });
+
+      this.logger.info('Tool execution completed successfully', {
+        requestId,
+        toolName: name,
+        hasResult: !!result
+      });
+
+      return result;
+
+    } catch (error) {
+      timer();
+
+      if (isValidationError(error)) {
+        this.logger.warn('Tool input validation failed', {
+          requestId,
+          toolName: name,
+          error: error.message,
+          errorType: 'validation'
+        });
+      } else {
+        this.logger.error('Tool execution failed', {
+          requestId,
+          toolName: name,
+          error: error.message,
+          stack: error.stack
+        });
+      }
+
+      throw error;
+    }
   }
 
   /**
