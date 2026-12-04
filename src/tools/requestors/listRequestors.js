@@ -9,7 +9,7 @@
 const { textResponse } = require('../_shared/response');
 const { apiFailureResponse, toolErrorResponse, withValidationResponse } = require('../_shared/errors');
 const { requireField } = require('../_shared/validators');
-const { footer, pagination } = require('../_shared/format');
+const { footer, pagination, pageCountLabel } = require('../_shared/format');
 const { paginationSchemaProperties } = require('../_shared/schemaProps');
 const { formatEntityField } = require('../_shared/entityFields');
 
@@ -93,7 +93,7 @@ async function execute(args, { api, verbosity }) {
       );
     }
 
-    let text = `**📋 Solicitantes do cliente #${client_id} (${requestors.length} encontrados)**\n\n`;
+    let text = `**📋 Solicitantes do cliente #${client_id} (${pageCountLabel(requestors.length, response.total)})**\n\n`;
 
     requestors.forEach((requestor, index) => {
       const canOpen = requestor.can_open_ticket ? 'Sim' : 'Não';
@@ -117,7 +117,7 @@ async function execute(args, { api, verbosity }) {
 
     const currentOffset = filters.offset || 1;
     const currentLimit = filters.limit || 20;
-    text += pagination({ offset: currentOffset, limit: currentLimit, count: requestors.length, unit: 'solicitantes' }, v);
+    text += pagination({ offset: currentOffset, limit: currentLimit, count: requestors.length, total: response.total, unit: 'solicitantes' }, v);
     const footerStr = footer(v);
     if (footerStr) text += `\n${footerStr}`;
     return textResponse(text);

@@ -7,6 +7,7 @@
 const { textResponse } = require('../_shared/response');
 const { apiFailureResponse, apiRejectionTail, toolErrorResponse, withValidationResponse } = require('../_shared/errors');
 const { requireTicketNumber } = require('../_shared/validators');
+const { TICKET_BATCH_HINT } = require('../_shared/ticketLabels');
 
 const schema = {
   name: 'close_ticket',
@@ -16,7 +17,7 @@ const schema = {
     'pode exigir responsável, item de catálogo e campos/checklist obrigatórios preenchidos (confira com get_ticket_checklists); ' +
     'e ao menos uma resposta de atendente (create_ticket_answer; resposta registrada como cliente não conta). ' +
     'Em mesa interna sem apontamento, exige ao menos uma comunicação interna (create_internal_communication); resposta ao cliente não conta. ' +
-    'Se a API recusar (422), o erro traz os motivos em "Detalhes".',
+    'Se a API recusar (422), o erro traz os motivos em "Detalhes". ' + TICKET_BATCH_HINT,
   inputSchema: {
     type: 'object',
     properties: {

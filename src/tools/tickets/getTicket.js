@@ -15,12 +15,13 @@ const { requireTicketNumber } = require('../_shared/validators');
 const { footer, truncate, dateTime } = require('../_shared/format');
 const { formatEntityField } = require('../_shared/entityFields');
 const { htmlToMarkdown } = require('../_shared/htmlToMarkdown');
+const { LAST_ANSWER_TYPE_LABELS } = require('../_shared/ticketLabels');
 
 // Teto da descricao no rich (H17): descricoes longas estouravam a resposta sem aviso.
 const RICH_DESCRIPTION_MAX = 8000;
 
 // Rotulos de enums crus da API (H17). Valor fora do mapa sai como veio.
-const LAST_ANSWER_TYPE_LABELS = { technical_answer: 'atendente', client_answer: 'cliente' };
+// LAST_ANSWER_TYPE_LABELS vive em _shared/ticketLabels (tambem usado pelo list_tickets).
 const APPOINTMENT_TYPE_LABELS = {
   'Appointments with Valorization': 'com valorização',
   'Appointments with no Valorization': 'sem valorização',
@@ -70,7 +71,7 @@ function richDescription(ticket) {
 
 const schema = {
   name: 'get_ticket',
-  description: 'Buscar um ticket específico no TiFlux pelo número. Retorna informações completas incluindo: hierarquia (ticket pai e tickets filhos/desdobramentos), solicitante (quem abriu o ticket), resumo de checklists (com aviso se bloqueiam o fechamento), status (ID e nome), prioridade (ID e nome), mesa (ID e nome), estágio (ID, nome e emoji indicator), catálogo de serviços (item ID/nome, área e catálogo), responsável (ID, nome e email), cliente (ID, nome e status), seguidores, horas trabalhadas, SLA (status detalhado, incluindo "Fechado em" com data/hora de fechamento em horário de Brasília e "Resolvido no prazo" quando o ticket está fechado; em ticket aberto, "SLA de atendimento"/"SLA de resolução" mostram o estado atual — no prazo ou estourado), equipamento vinculado, feedback/avaliação, URLs (interna e externa) campos personalizados opcionais e, em tickets antigos, os \"Campos do catálogo (formato antigo)\". A descrição sai em Markdown (sem HTML), cortada em 8.000 caracteres com aviso e a URL interna; \"Última resposta\" sai como atendente/cliente. Datas e horas (criação, atualização, expirações de SLA e fechamento) em horário de Brasília (no compact, ISO com offset -03:00). No compact, os prazos saem rotulados: "Resolução vence" e "Atendimento vence" (com no prazo/estourado), "Prazo do estágio" e "SLA pausado".',
+  description: 'Buscar um ticket específico no TiFlux pelo número. Retorna informações completas incluindo: hierarquia (ticket pai e tickets filhos/desdobramentos), solicitante (quem abriu o ticket), resumo de checklists (com aviso se bloqueiam o fechamento), status (ID e nome), prioridade (ID e nome), mesa (ID e nome), estágio (ID, nome e emoji indicator), catálogo de serviços (item ID/nome, área e catálogo), responsável (ID, nome e email), cliente (ID, nome e status), seguidores, horas trabalhadas, SLA (status detalhado, incluindo "Fechado em" com data/hora de fechamento em horário de Brasília e "Resolvido no prazo" quando o ticket está fechado; em ticket aberto, "SLA de atendimento"/"SLA de resolução" mostram o estado atual — no prazo ou estourado), equipamento vinculado, feedback/avaliação, URLs (interna e externa) campos personalizados opcionais e, em tickets antigos, os \"Campos do catálogo (formato antigo)\". A descrição sai em Markdown (sem HTML), cortada em 8.000 caracteres com aviso e a URL interna; \"Última resposta\" sai como atendente/cliente. Datas e horas (criação, atualização, expirações de SLA e fechamento) em horário de Brasília (no compact, ISO com offset -03:00). No compact, os prazos saem rotulados: "Resolução vence" e "Atendimento vence" (com no prazo/estourado), "Prazo do estágio" e "SLA pausado". "Protocolo" não existe na API: o número que o cliente chama de protocolo costuma ser o número do ticket (use aqui) ou o ID de um chat (tente get_chat); se não achar, busque com list_tickets search.',
   inputSchema: {
     type: 'object',
     properties: {

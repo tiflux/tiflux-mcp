@@ -8,7 +8,7 @@
 
 const { commonChatListFilters } = require('../_shared/chatFilters');
 const { originLabel, waitingLabel } = require('../_shared/chatFields');
-const { chatItemBody, defineChatListSlice } = require('../_shared/chatList');
+const { chatItemBody, defineChatListSlice, CHAT_LIST_COUNT_HINT } = require('../_shared/chatList');
 
 function formatChatItem(chat, index, verbosity) {
   const id = chat.id || 'N/A';
@@ -27,7 +27,7 @@ function formatChatItem(chat, index, verbosity) {
 
 module.exports = defineChatListSlice({
   name: 'list_in_attendance_chats',
-  description: 'Listar todos os chats ABERTOS da organização: inclui os não assumidos da caixa de entrada e os em triagem (bot/departamento, sem responsável), além dos já assumidos. Use user_id para ver só os chats de um atendente específico.',
+  description: 'Listar todos os chats ABERTOS da organização: inclui os não assumidos da caixa de entrada e os em triagem (bot/departamento, sem responsável), além dos já assumidos. Use user_id para ver só os chats de um atendente específico. ' + CHAT_LIST_COUNT_HINT,
   extraProperties: {
     user_id: {
       type: 'number',

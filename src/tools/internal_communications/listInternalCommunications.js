@@ -9,7 +9,7 @@
 const { textResponse } = require('../_shared/response');
 const { errorResponse, toolErrorResponse, withValidationResponse } = require('../_shared/errors');
 const { requireTicketNumber } = require('../_shared/validators');
-const { footer, pagination, dateTime } = require('../_shared/format');
+const { footer, pagination, dateTime, pageCountLabel } = require('../_shared/format');
 const { paginationSchemaProperties } = require('../_shared/schemaProps');
 
 const schema = {
@@ -28,8 +28,8 @@ const schema = {
   }
 };
 
-function formatCommunicationsList(ticket_number, communications, offset, limit, verbosity) {
-  let text = `**📋 Comunicações Internas do Ticket #${ticket_number}** (${communications.length} encontradas)\n\n`;
+function formatCommunicationsList(ticket_number, communications, offset, limit, verbosity, total) {
+  let text = `**📋 Comunicações Internas do Ticket #${ticket_number}** (${pageCountLabel(communications.length, total)})\n\n`;
 
   communications.forEach((comm, index) => {
     const commId = comm.id || 'N/A';
@@ -60,7 +60,7 @@ function formatCommunicationsList(ticket_number, communications, offset, limit, 
   const currentOffset = parseInt(offset) || 1;
   const currentLimit = parseInt(limit) || 20;
   const v = verbosity || 'rich';
-  const paginationInfo = pagination({ offset: currentOffset, limit: currentLimit, count: communications.length, unit: 'comunicações' }, v);
+  const paginationInfo = pagination({ offset: currentOffset, limit: currentLimit, count: communications.length, total, unit: 'comunicações' }, v);
   const footerStr = footer(v);
   const sep = footerStr ? '\n' : '';
   return `${text}${paginationInfo}${sep}${footerStr}`;
@@ -95,7 +95,7 @@ async function execute(args, { api, verbosity }) {
       );
     }
 
-    return textResponse(formatCommunicationsList(ticket_number, communications, offset, limit, verbosity));
+    return textResponse(formatCommunicationsList(ticket_number, communications, offset, limit, verbosity, response.total));
   } catch (error) {
     return toolErrorResponse(`Erro ao listar comunicações internas do ticket #${ticket_number}`, error);
   }

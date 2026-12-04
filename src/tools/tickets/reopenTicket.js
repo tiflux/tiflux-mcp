@@ -9,10 +9,11 @@
 const { textResponse } = require('../_shared/response');
 const { errorResponse, toolErrorResponse, withValidationResponse } = require('../_shared/errors');
 const { requireTicketNumber } = require('../_shared/validators');
+const { TICKET_BATCH_HINT } = require('../_shared/ticketLabels');
 
 const schema = {
   name: 'reopen_ticket',
-  description: 'Reabrir um ticket fechado ou cancelado; o ticket volta ao 1º estágio da mesa. O campo disapproval_reason é obrigatório ao reabrir um ticket pendente de revisão (reabertura por reprovação) e, nesse caso, é registrado como resposta pública do ticket. Tickets faturados não podem ser reabertos.',
+  description: 'Reabrir um ticket fechado ou cancelado; o ticket volta ao 1º estágio da mesa. O campo disapproval_reason é obrigatório ao reabrir um ticket pendente de revisão (reabertura por reprovação) e, nesse caso, é registrado como resposta pública do ticket. Tickets faturados não podem ser reabertos. ' + TICKET_BATCH_HINT,
   inputSchema: {
     type: 'object',
     properties: {

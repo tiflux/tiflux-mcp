@@ -7,12 +7,13 @@
 const { textResponse } = require('../_shared/response');
 const { apiFailureResponse, apiRejectionTail, toolErrorResponse, withValidationResponse } = require('../_shared/errors');
 const { requireTicketNumber } = require('../_shared/validators');
+const { TICKET_BATCH_HINT } = require('../_shared/ticketLabels');
 
 const schema = {
   name: 'cancel_ticket',
   description:
     'Cancelar um ticket específico no TiFlux. Ticket com apontamento não pode ser cancelado (a API responde 422 "Already has appointments!"); ' +
-    'ticket já cancelado também dá 422. Um ticket cancelado pode ser reaberto com reopen_ticket.',
+    'ticket já cancelado também dá 422. Um ticket cancelado pode ser reaberto com reopen_ticket. ' + TICKET_BATCH_HINT,
   inputSchema: {
     type: 'object',
     properties: {

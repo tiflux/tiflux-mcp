@@ -42,6 +42,7 @@ const { escapeCell } = require('../_shared/markdown');
 const { diagnoseZero } = require('../_shared/zeroDiagnostics');
 const { zeroFillTemporalBuckets, isoWeekRangeLabel } = require('../_shared/temporalBuckets');
 const { slugToNumber, validSlugs } = require('./createdByWayOf');
+const { lastAnswerLabel } = require('../_shared/ticketLabels');
 const {
   GROUP_BY_VALUES, groupByLabel, groupByKind, hasDateAxis, renderDimension, renderPeriodResponsible
 } = require('./groupByRender');
@@ -133,6 +134,81 @@ function slaRichLine(ticket) {
   return `\n   ⏰ ${parts.join(' · ')}`;
 }
 
+// ---- Campos analiticos (spec 2026-12-03-listagens-analiticas, A3/A4/A5) ----
+// Aparecem em rich E compact: o compact tira decoracao, nunca dado analitico.
+
+const isSetValue = (v) => v !== null && v !== undefined;
+const HOUR_MS = 3600 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+// Veredito de SLA de ticket FECHADO. A API calcula na propria listagem:
+// attend_sla_solution = solved_in_time < solve_expiration; attend_sla = 1o
+// atendimento < attend_expiration. Mesa sem SLA (ou sem prazo) → null → nada.
+function closedSlaVerdicts(ticket) {
+  const sla = ticket.sla_info;
+  if (!sla || !isSetValue(sla.solved_in_time)) return [];
+  const verdict = (ok) => (ok ? 'no prazo' : 'fora do prazo');
+  const out = [];
+  if (isSetValue(sla.attend_sla_solution)) out.push(`solução ${verdict(sla.attend_sla_solution)}`);
+  if (isSetValue(sla.attend_sla)) out.push(`1º atendimento ${verdict(sla.attend_sla)}`);
+  return out;
+}
+
+function parseTs(iso) {
+  if (!iso) return Number.NaN;
+  return new Date(iso).getTime();
+}
+
+// `XdYh` legivel: "3d 4h", "5h", "<1h" (menos de 1 hora; "0h" lia como sem duracao).
+function durationLabel(ms) {
+  if (ms < HOUR_MS) return '<1h';
+  const days = Math.floor(ms / DAY_MS);
+  const hours = Math.floor((ms % DAY_MS) / HOUR_MS);
+  return days > 0 ? `${days}d ${hours}h` : `${hours}h`;
+}
+
+// Fechado: `durou Xd Yh` (created_at → solved_in_time). Aberto: `aberto há Xd`
+// (ou `aberto há Yh` no 1o dia). Sem datas validas → null (sem NaN/undefined).
+function ticketDuration(ticket, now = Date.now()) {
+  const created = parseTs(ticket.created_at);
+  if (Number.isNaN(created)) return null;
+  const solvedRaw = ticket.sla_info?.solved_in_time;
+  if (isSetValue(solvedRaw)) {
+    const solved = parseTs(solvedRaw);
+    if (Number.isNaN(solved) || solved < created) return null;
+    return `durou ${durationLabel(solved - created)}`;
+  }
+  if (ticket.is_closed === true || now < created) return null;
+  const elapsed = now - created;
+  return elapsed >= DAY_MS ? `aberto há ${Math.floor(elapsed / DAY_MS)}d` : `aberto há ${durationLabel(elapsed)}`;
+}
+
+// compact: SLA/duracao/ultima resposta SEMPRE no fim da linha (o Assistente IA le as
+// colunas 0..5 por posicao apos split(' | ')).
+function analyticsCompactSuffix(ticket) {
+  let out = '';
+  const verdicts = closedSlaVerdicts(ticket);
+  if (verdicts.length > 0) out += ` | ${verdicts.join(' · ')}`;
+  const duration = ticketDuration(ticket);
+  if (duration) out += ` | ${duration}`;
+  const lastAnswer = lastAnswerLabel(ticket.last_answer_type);
+  if (lastAnswer) out += ` | última resposta: ${lastAnswer}`;
+  return out;
+}
+
+// rich: cada campo em linha PROPRIA, com rotulo fora dos que o Assistente IA sobrescreve
+// na tabela (nunca grudado em "Fechado em"/"Criado em"; nenhuma linha comeca com **📊).
+function analyticsRichLines(ticket) {
+  let out = '';
+  const verdicts = closedSlaVerdicts(ticket);
+  if (verdicts.length > 0) out += `\n   🎯 **SLA:** ${verdicts.join(' · ')}`;
+  const duration = ticketDuration(ticket);
+  if (duration) out += `\n   ⏳ **Duração:** ${duration}`;
+  const lastAnswer = lastAnswerLabel(ticket.last_answer_type);
+  if (lastAnswer) out += `\n   💬 **Última resposta:** ${lastAnswer}`;
+  return out;
+}
+
 // compact: item ultra-terso — 1 linha por ticket
 function ticketCompactLine(ticket) {
   const n = ticket.ticket_number || 'N/A';
@@ -149,7 +225,7 @@ function ticketCompactLine(ticket) {
   const closedSuffix = (solvedInTime !== null && solvedInTime !== undefined)
     ? ` | fechado ${dateTime(solvedInTime, 'compact')}`
     : '';
-  return `#${n} ${title} | ${client} | ${desk} | ${status} | ${stage} | ${responsible} | ${priority} | ${catalog} | criado ${created}${closedSuffix}${slaCompactSuffix(ticket)}\n`;
+  return `#${n} ${title} | ${client} | ${desk} | ${status} | ${stage} | ${responsible} | ${priority} | ${catalog} | criado ${created}${closedSuffix}${slaCompactSuffix(ticket)}${analyticsCompactSuffix(ticket)}\n`;
 }
 
 // Guard de volume: quando o total real (X-Total-Items) supera o limiar e a listagem
@@ -237,7 +313,7 @@ function ticketRichBlock(ticket, index) {
     `   🚨 **Status:** ${status}\n` +
     `   🔴 **Prioridade:** ${priority}\n` +
     `   🗃️ **Catálogo:** ${catalog}\n` +
-    `   📅 **Criado em:** ${createdAt}${closedLine}${slaRichLine(ticket)}\n\n`;
+    `   📅 **Criado em:** ${createdAt}${closedLine}${slaRichLine(ticket)}${analyticsRichLines(ticket)}\n\n`;
 }
 
 /**
@@ -384,7 +460,7 @@ function buildFilterEntries(opts) {
 
 const schema = {
   name: 'list_tickets',
-  description: `Lista tickets. Já traz data/hora de ABERTURA (rich: "Criado em", com hora em horário de Brasília) e, quando fechado, de FECHAMENTO ("Fechado em" no rich; sufixo "| fechado ..." no compact); em ticket aberto, o VENCIMENTO do SLA ("Resolução vence"/"| resolução vence ...", "atendimento vence ..." e "pausado"; " (estourado)" quando o prazo já passou e o SLA estourou — atendimento com prazo passado só aparece se estourou) — não é preciso chamar get_ticket por ticket para essas datas nem para o SLA. A API não ordena pelo prazo: ordene você. Para CONTAR/COMPARAR/TENDÊNCIA use \`group_by\` ou \`get_tickets_comparison\` (dois períodos), sem paginar.
+  description: `Lista tickets. Já traz data/hora de ABERTURA (rich: "Criado em", com hora em horário de Brasília) e, quando fechado, de FECHAMENTO ("Fechado em" no rich; sufixo "| fechado ..." no compact); em ticket aberto, o VENCIMENTO do SLA ("Resolução vence"/"| resolução vence ...", "atendimento vence ..." e "pausado"; " (estourado)" quando o prazo já passou e o SLA estourou — atendimento com prazo passado só aparece se estourou). Em ticket FECHADO traz o veredito do SLA ("solução no prazo"/"solução fora do prazo" e "1º atendimento no prazo"/"fora do prazo"; mesa sem SLA não mostra veredito). Todo ticket traz a duração ("durou Xd Yh" do aberto ao fechado; "aberto há Xd" se aberto) e, quando a API informa, quem respondeu por último ("última resposta: cliente" ou "atendente"), nos modos rich e compact. Não é preciso chamar get_ticket por ticket para essas datas nem para o SLA. A API não ordena pelo prazo: ordene você. Para CONTAR/COMPARAR/TENDÊNCIA use \`group_by\` ou \`get_tickets_comparison\` (dois períodos), sem paginar.
 
 **Regras:**
 - Status sozinho (filter_by/is_closed) NÃO basta: exige MESA ou outro recorte forte (cliente, solicitante, responsável, stage_ids, período, período de atualização (update_start_datetime/update_end_datetime), sla_expiring_before, search com 3+ caracteres, catálogo, prioridade, group_by). search mais curto só vale junto com a mesa (ou outro recorte). Busca ampla sem recorte → PERGUNTE a mesa antes de chamar.
@@ -401,6 +477,8 @@ const schema = {
 - tickets de um catálogo → catalog_query="infraestrutura" + desk_name
 - prioridade alta → priority_name="alta" + desk_name
 - SLA a vencer hoje na mesa X → desk_name + sla_expiring_before=fim do dia + limit=200 (cada linha traz o vencimento)
+- fechados fora do prazo em 2025 na mesa X → desk_name + date_type="solved_in_time" + filter_by="closed" + período de 2025 + limit=200; conte os itens com "solução fora do prazo" (group_by não traz SLA). Se o total passar da página, pagine até o fim ou avise que a contagem é parcial
+- sem resposta do cliente há N dias na mesa X → desk_name + filter_by="open" + update_end_datetime=hoje menos N dias; fique só com os itens "última resposta: atendente" (item sem "última resposta" não tem o dado: diga quantos ficaram de fora). É aproximado: qualquer atualização do ticket muda a data de atualização
 - abertos da mesa X que falam de "API" → desk_name + filter_by="open" + search="API"
 - este semestre vs anterior → get_tickets_comparison`,
   inputSchema: {

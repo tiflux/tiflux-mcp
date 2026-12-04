@@ -15,7 +15,7 @@
  */
 
 const { textResponse } = require('../_shared/response');
-const { toolErrorResponse, withValidationResponse } = require('../_shared/errors');
+const { errorResponse, toolErrorResponse, withValidationResponse } = require('../_shared/errors');
 const { currencyBRL, footer, money, row } = require('../_shared/format');
 const { durationMinutes, formatMinutes } = require('./appointmentMath');
 const {
@@ -30,7 +30,7 @@ const {
 
 const schema = {
   name: 'list_appointments_report',
-  description: 'Relatório agregado de apontamentos por técnico N2 e mesa para um período. Agrupa por técnico (user) com contagem de apontamentos e soma de horas; sub-quebra opcional por mesa quando desk_ids/desk_names informados. Com include_valorization=true, inclui soma de valor por técnico e mesa, com montante de valor manual apartado nos totalizadores quando houver apontamentos com manual_value=true — essencial para auditorias de faturamento. Filtros por cliente (client_ids/client_names), contrato (contract_ids) e grupo de contrato (contract_group_ids, expandido para os contratos-membro; combinado com contract_ids traz a união) disponíveis — apontamentos sem contrato ficam fora quando um dos filtros de contrato está ativo. Ideal para relatórios de apoio N2. Requer permissão de acesso ao endpoint de apontamentos.',
+  description: 'Relatório agregado de apontamentos por técnico N2 e mesa para um período. Agrupa por técnico (user) com contagem de apontamentos e soma de horas; sub-quebra opcional por mesa quando desk_ids/desk_names informados. Com include_valorization=true, inclui soma de valor por técnico e mesa, com montante de valor manual apartado nos totalizadores quando houver apontamentos com manual_value=true — essencial para auditorias de faturamento. Filtros por cliente (client_ids/client_names), contrato (contract_ids) e grupo de contrato (contract_group_ids, expandido para os contratos-membro; combinado com contract_ids traz a união) disponíveis — apontamentos sem contrato ficam fora quando um dos filtros de contrato está ativo. Ideal para relatórios de apoio N2. Período longo sem filtro de técnico pode passar do tempo de resposta: o relatório volta PARCIAL, com aviso (apontamentos lidos de N, datas lidas e totais só do lido); nesse caso reduza o intervalo (ex.: mês a mês) ou filtre técnicos e some. Requer permissão de acesso ao endpoint de apontamentos.',
   inputSchema: {
     type: 'object',
     properties: appointmentFilterSchemaProperties({
@@ -207,37 +207,156 @@ function formatReport(userMap, opts = {}) {
 }
 
 const PAGE_LIMIT = 200;
+// Orcamento de tempo da paginacao (A9 da spec 2026-12-03): a Lambda tem Timeout de
+// 30s e cada pagina pode levar ate 15s. Passado este tempo, nao pede a proxima
+// pagina: devolve o parcial com aviso em vez de estourar a Lambda (erro generico).
+const PAGINATION_TIME_BUDGET_MS = 20000;
+// Prazo duro do execute inteiro (Lambda 30s menos ~5s para formatar e responder),
+// contado do INICIO do execute: resolvers de nome e paginas entram no mesmo relogio.
+// Cada tentativa de pagina vai com timeout = min(15s, prazo restante) e sem retry no
+// HttpClient; o slice retenta 429/5xx so se o backoff + um timeout minimo ainda
+// couberem no prazo (o timeout e recalculado pelo que resta a cada tentativa).
+// Timeout/erro de rede NAO retentam (consumiriam o prazo): em pagina > 1 viram parcial.
+const PAGE_HARD_DEADLINE_MS = 25000;
+const PAGE_MAX_TIMEOUT_MS = 15000;
+const PAGE_MIN_TIMEOUT_MS = 2000;
+const PAGE_MAX_RETRIES = 2;
+const PAGE_RETRY_BASE_DELAY_MS = 1000;
+
+// Ponto de injecao do backoff (testes trocam por um sleep instantaneo).
+const timing = { sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) };
+
+/** Opcoes HTTP da tentativa: timeout limitado ao prazo restante, sem retry no HttpClient. */
+function pageRequestOptions(remainingMs) {
+  return { timeout: Math.min(PAGE_MAX_TIMEOUT_MS, remainingMs), maxRetries: 0 };
+}
+
+/** 429 e 5xx (respostas da API) retentam; TIMEOUT/CONNECTION_ERROR (status string) nao. */
+function isRetryableStatus(status) {
+  return status === 429 || (typeof status === 'number' && status >= 500);
+}
+
+/** Prazo esgotado antes de pedir: mesmo shape/prefixo do timeout do HttpClient (o Assistente IA casa). */
+function deadlineResponse() {
+  return { error: `Timeout na requisição (${Math.round(PAGE_HARD_DEADLINE_MS / 1000)}s)`, status: 'TIMEOUT' };
+}
 
 /**
- * Pagina GET /appointments até X-Total-Items e concatena todos os apontamentos.
+ * Pede 1 pagina dentro do prazo duro. A 1a tentativa usa o `elapsed` ja lido pelo
+ * laco de paginas; cada retry le o relogio de novo e so acontece se
+ * elapsed + backoff + PAGE_MIN_TIMEOUT_MS couber no prazo.
+ */
+async function fetchPage(api, params, startedAt, elapsedAtStart) {
+  let response = null;
+  for (let attempt = 0; attempt <= PAGE_MAX_RETRIES; attempt += 1) {
+    const backoff = attempt === 0 ? 0 : PAGE_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1);
+    const elapsed = attempt === 0 ? elapsedAtStart : Date.now() - startedAt;
+    const remaining = PAGE_HARD_DEADLINE_MS - elapsed - backoff;
+    if (remaining < PAGE_MIN_TIMEOUT_MS) return response ?? deadlineResponse();
+    if (backoff > 0) await timing.sleep(backoff);
+    response = await api.listAppointmentsGlobal(params, pageRequestOptions(remaining));
+    if (!response.error || !isRetryableStatus(response.status)) return response;
+  }
+  return response;
+}
+
+const PARTIAL_HINT = 'reduza o intervalo ou filtre técnicos (user_ids/user_names)';
+const PARTIAL_STATUSES = new Set(['TIMEOUT', 'CONNECTION_ERROR']);
+
+// Timeout/erro de rede numa pagina > 1 vira parcial; qualquer outro erro (ou na 1a) e erro.
+function pageFailure(response, page, appointments, totalItems) {
+  if (page > 1 && PARTIAL_STATUSES.has(response.status)) {
+    const reason = response.status === 'TIMEOUT' ? 'timeout' : 'connection';
+    return { appointments, partial: { reason, totalItems } };
+  }
+  return { error: true, response };
+}
+
+function isLastPage(pageData, readCount, totalItems) {
+  return pageData.length < PAGE_LIMIT || (totalItems !== null && readCount >= totalItems);
+}
+
+/**
+ * Pagina GET /appointments até X-Total-Items e concatena todos os apontamentos,
+ * dentro do orçamento de tempo contado de `startedAt` (inicio do execute). A 1a
+ * pagina sempre e pedida (se ainda couber no prazo duro); as seguintes so se o
+ * tempo decorrido estiver abaixo de PAGINATION_TIME_BUDGET_MS.
+ * Timeout/erro de rede numa pagina > 1 vira parcial (o que ja foi lido e devolvido).
  * @param {object} api - TiFluxAPI
  * @param {object} filters - filtros já resolvidos (start_date, end_date, user_ids, desk_ids, include_valorization)
- * @returns {Promise<{error?: boolean, response?: object, appointments?: Array}>}
+ * @param {number} startedAt - Date.now() do inicio do execute
+ * @returns {Promise<{error?: boolean, response?: object, appointments?: Array, partial?: {reason: string, totalItems: (number|null)}}>}
  */
-async function fetchAllAppointments(api, filters) {
+async function fetchAllAppointments(api, filters, startedAt) {
   const allAppointments = [];
-  let page = 1;
   let totalItems = null;
+  let page = 1;
 
-  do {
-    const response = await api.listAppointmentsGlobal({ ...filters, offset: page, limit: PAGE_LIMIT });
+  while (true) { // eslint-disable-line no-constant-condition
+    // 1 leitura do relogio por pagina: serve ao orcamento e ao timeout da 1a tentativa.
+    const elapsed = Date.now() - startedAt;
+    if (page > 1 && elapsed >= PAGINATION_TIME_BUDGET_MS) {
+      return { appointments: allAppointments, partial: { reason: 'time', totalItems } };
+    }
 
-    if (response.error) return { error: true, response };
+    const response = await fetchPage(api, { ...filters, offset: page, limit: PAGE_LIMIT }, startedAt, elapsed);
+    if (response.error) return pageFailure(response, page, allAppointments, totalItems);
 
     const pageData = response.data || [];
     allAppointments.push(...pageData);
+    if (totalItems === null && response.total != null) totalItems = response.total;
 
-    if (totalItems === null && response.total != null) {
-      totalItems = response.total;
-    }
-
-    if (pageData.length < PAGE_LIMIT) break;
-    if (totalItems !== null && allAppointments.length >= totalItems) break;
-
+    if (isLastPage(pageData, allAppointments.length, totalItems)) return { appointments: allAppointments };
     page += 1;
-  } while (true); // eslint-disable-line no-constant-condition
+  }
+}
 
-  return { appointments: allAppointments };
+/** Menor e maior `date` (YYYY-MM-DD) entre os apontamentos lidos; null sem datas. */
+function datesRead(appointments) {
+  const dates = appointments.map(a => a.date).filter(d => typeof d === 'string' && d).sort((a, b) => a.localeCompare(b));
+  return dates.length > 0 ? { from: dates[0], to: dates[dates.length - 1] } : null;
+}
+
+const PARTIAL_REASONS = {
+  timeout: 'uma página demorou demais (timeout)',
+  connection: 'a conexão com a API caiu no meio da leitura',
+  time: 'a leitura atingiu o tempo máximo de resposta'
+};
+
+/**
+ * Aviso de relatorio parcial (orcamento de tempo ou timeout de pagina): periodo
+ * coberto pelos itens lidos, itens lidos de N e a acao para obter o completo.
+ */
+function partialNotice(partial, appointments, { verbosity, includeValorization }) {
+  const read = appointments.length;
+  const of = partial.totalItems === null ? '' : ` de ${partial.totalItems}`;
+  const range = datesRead(appointments);
+  const why = PARTIAL_REASONS[partial.reason] || PARTIAL_REASONS.time;
+  const totalsScope = includeValorization ? 'Os totais (horas e valores)' : 'Os totais';
+  if (verbosity === 'compact') {
+    const rangeStr = range ? ` (datas ${range.from}..${range.to})` : '';
+    return `[parcial: ${read}${of} apt lidos${rangeStr} — totais só do lido; ${PARTIAL_HINT}]\n`;
+  }
+  const rangeStr = range ? ` Datas lidas: ${range.from} a ${range.to}.` : '';
+  return `> ⚠️ **Relatório parcial:** ${why}. Lidos ${read}${of} apontamentos.${rangeStr} ` +
+    `${totalsScope} abaixo são só dos apontamentos lidos, não do período inteiro. ` +
+    `Para o relatório completo, ${PARTIAL_HINT}.\n\n`;
+}
+
+/** Erro da paginacao: timeout na 1a pagina vira mensagem acionavel; o resto, erro da API. */
+function pagedErrorResponse(response) {
+  if (response.status === 'TIMEOUT') return firstPageTimeoutResponse(response);
+  return appointmentsApiErrorResponse(response, '**❌ Erro ao buscar apontamentos para o relatório**');
+}
+
+/** Timeout na 1a pagina: mensagem acionavel (nada foi lido). */
+function firstPageTimeoutResponse(response) {
+  return errorResponse(
+    '**❌ Relatório de apontamentos demorou demais**\n\n' +
+    `**Código:** ${response.status}\n` +
+    `**Mensagem:** ${response.error}\n\n` +
+    `*O período pedido tem apontamentos demais para uma resposta: ${PARTIAL_HINT}, ou divida o período em partes menores.*`
+  );
 }
 
 /**
@@ -257,6 +376,8 @@ function sumTotals(userMap) {
 }
 
 async function execute(args, { api, verbosity }) {
+  // Prazo duro conta do inicio: resolvers de nome (GETs) entram no mesmo orcamento das paginas.
+  const startedAt = Date.now();
   const v = verbosity || 'rich';
   const {
     start_date,
@@ -294,11 +415,9 @@ async function execute(args, { api, verbosity }) {
       contract_ids: finalContractIds,
       contract_group_ids: finalContractGroupIds,
       include_valorization: includeValorization
-    });
+    }, startedAt);
 
-    if (paged.error) {
-      return appointmentsApiErrorResponse(paged.response, '**❌ Erro ao buscar apontamentos para o relatório**');
-    }
+    if (paged.error) return pagedErrorResponse(paged.response);
 
     const allAppointments = paged.appointments;
 
@@ -345,12 +464,13 @@ async function execute(args, { api, verbosity }) {
       verbosity: v
     });
 
+    const partialStr = paged.partial ? partialNotice(paged.partial, allAppointments, { verbosity: v, includeValorization }) : '';
     const footerStr = footer(v);
-    return textResponse(reportText + contractNotice + (footerStr ? `\n${footerStr}` : ''));
+    return textResponse(partialStr + reportText + contractNotice + (footerStr ? `\n${footerStr}` : ''));
   } catch (error) {
     return toolErrorResponse('Erro ao gerar relatório de apontamentos', error);
   }
 }
 
 // Validação lançada antes do try volta como "Problema / Como resolver" (não como erro de protocolo).
-module.exports = { name: schema.name, schema, execute: withValidationResponse('Erro ao gerar relatório de apontamentos', execute), formatReport, durationMinutes, formatMinutes };
+module.exports = { name: schema.name, schema, execute: withValidationResponse('Erro ao gerar relatório de apontamentos', execute), formatReport, durationMinutes, formatMinutes, PAGINATION_TIME_BUDGET_MS, PAGE_HARD_DEADLINE_MS, PAGE_MIN_TIMEOUT_MS, pageRequestOptions, timing };

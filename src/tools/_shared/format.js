@@ -178,6 +178,23 @@ function cutCountLabel(shown, total, pageCount, noun = '') {
 }
 
 /**
+ * Contagem do cabecalho de listagem (pagina inteira, sem corte): `N de TOTAL`
+ * quando a API devolve o total do filtro (X-Total-Items); sem total conhecido,
+ * `N nesta página` — nunca `N encontrados`, que confundia o tamanho da pagina
+ * com o total (A1/A12 da spec 2026-12-03). O `list_tickets` nao usa: o
+ * cabecalho dele e lido por regex pelo Assistente IA.
+ *
+ * @param {number} count - itens da pagina
+ * @param {number} [total] - total geral do filtro, quando conhecido
+ * @returns {string}
+ */
+function pageCountLabel(count, total) {
+  const totalNum = Number.parseInt(total, 10);
+  if (!Number.isNaN(totalNum) && totalNum > 0) return `${count} de ${totalNum}`;
+  return `${count} nesta página`;
+}
+
+/**
  * Linha de corte com a instrucao de continuacao exata.
  *
  * A API v2 pagina por NUMERO de pagina (`offset` = pagina 1-based, `limit` =
@@ -515,6 +532,6 @@ function renderUnpagedList({ title, items, renderItem, emptyMessage, noun = 'ite
 module.exports = {
   renderUnpagedList,
   footer, pagination, truncate, renderList, currencyBRL, money, dateTime, dateOnly, durationMin, row,
-  appendWithinBudget, renderWithinBudget, continuationLine, cutCountLabel, capResponseText, listVerbosity,
+  appendWithinBudget, renderWithinBudget, continuationLine, cutCountLabel, pageCountLabel, capResponseText, listVerbosity,
   RESPONSE_ITEM_BUDGET, RESPONSE_HARD_CAP, AUTO_COMPACT_LIMIT, AUTO_COMPACT_NOTICE
 };

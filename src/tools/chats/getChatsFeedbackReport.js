@@ -23,7 +23,7 @@
  * Chaves não-admin recebem 403 com error_code 40301.
  */
 
-const { runFeedbackReport, withTitle, compactListRenderer } = require('../_shared/feedbackReport');
+const { runFeedbackReport, withTitle, compactListRenderer, perResponsibleHint } = require('../_shared/feedbackReport');
 const { feedbackReportSchemaProperties, FEEDBACK_FILTER_KEYS } = require('../_shared/schemaProps');
 const { row, renderWithinBudget } = require('../_shared/format');
 const { withValidationResponse } = require('../_shared/errors');
@@ -47,6 +47,8 @@ const schema = {
 
 **Filtro por nota não existe na API** — para filtrar por nota (rating), use include_list=true e filtre a lista retornada por rating client-side (ex: "mostre só os chats com nota < 3").
 
+${perResponsibleHint('chats')}
+
 **Fluxo de enriquecimento de um chat avaliado:**
 1. Rode com include_list=true para obter a lista de chats avaliados do período (com rating, rating_time, cliente, responsável, ticket vinculado).
 2. Para detalhes completos de um chat (requestor, departamento, catálogo de serviços, origem completa, timestamps) → use get_chat com o id retornado.
@@ -55,7 +57,8 @@ const schema = {
 Exemplos de uso:
 - "Como estão as avaliações de chats desta semana?" → start_date/end_date da semana
 - "Compare satisfação de chats este mês vs mês passado" → start_date/end_date do mês atual, compare automático
-- "Quais chats tiveram nota 1 ou 2 esta semana?" → include_list=true + filtrar rating client-side`,
+- "Quais chats tiveram nota 1 ou 2 esta semana?" → include_list=true + filtrar rating client-side
+- "Média de avaliação de cada atendente no mês" → uma chamada por responsável (responsible_ids com 1 ID cada)`,
   inputSchema: {
     type: 'object',
     properties: feedbackReportSchemaProperties(

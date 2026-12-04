@@ -8,7 +8,7 @@
 const { textResponse } = require('../_shared/response');
 const { errorResponse, toolErrorResponse, withValidationResponse } = require('../_shared/errors');
 const { requireTicketNumber } = require('../_shared/validators');
-const { footer, pagination, currencyBRL, renderWithinBudget, listVerbosity, cutCountLabel } = require('../_shared/format');
+const { footer, pagination, currencyBRL, renderWithinBudget, listVerbosity, cutCountLabel, pageCountLabel } = require('../_shared/format');
 const { paginationSchemaProperties } = require('../_shared/schemaProps');
 const { ATTENDANCE_LABELS, ATTENDANCE_KIND_LABELS } = require('./appointmentFilters');
 const { compactValorizationLine, riderLabel } = require('./valorizationCompact');
@@ -125,13 +125,13 @@ function formatAppointmentItem(appt, index, verbosity) {
   return text + '\n';
 }
 
-function formatAppointmentsList(ticket_number, appointments, offset, limit, verbosity, autoCompactNotice = '') {
-  const head = `**📋 Apontamentos do Ticket #${ticket_number}** (${appointments.length} encontrados)\n\n`;
-  const truncatedHead = (shown) => `**📋 Apontamentos do Ticket #${ticket_number}** (${cutCountLabel(shown, null, appointments.length, 'encontrados')})\n\n`;
+function formatAppointmentsList(ticket_number, appointments, offset, limit, verbosity, autoCompactNotice = '', total) {
+  const head = `**📋 Apontamentos do Ticket #${ticket_number}** (${pageCountLabel(appointments.length, total)})\n\n`;
+  const truncatedHead = (shown) => `**📋 Apontamentos do Ticket #${ticket_number}** (${cutCountLabel(shown, total, appointments.length)})\n\n`;
   const currentOffset = parseInt(offset) || 1;
   const currentLimit = parseInt(limit) || 20;
   const v = verbosity || 'rich';
-  const paginationInfo = pagination({ offset: currentOffset, limit: currentLimit, count: appointments.length, unit: 'apontamentos' }, v);
+  const paginationInfo = pagination({ offset: currentOffset, limit: currentLimit, count: appointments.length, total, unit: 'apontamentos' }, v);
   const footerStr = footer(v);
   const sep = footerStr ? '\n' : '';
   return renderWithinBudget({
@@ -143,7 +143,8 @@ function formatAppointmentsList(ticket_number, appointments, offset, limit, verb
     offset: currentOffset,
     limit: currentLimit,
     unit: 'apontamentos',
-    verbosity: v
+    verbosity: v,
+    total
   });
 }
 
@@ -184,7 +185,7 @@ async function execute(args, { api, verbosity: ctxVerbosity, verbosityExplicit }
 
     // F4: sem verbosidade explicita e com > 50 itens na pagina, sai em compact (com aviso).
     const { verbosity, notice: autoCompactNotice } = listVerbosity({ verbosity: ctxVerbosity, verbosityExplicit }, appointments.length);
-    return textResponse(formatAppointmentsList(ticket_number, appointments, offset, limit, verbosity, autoCompactNotice));
+    return textResponse(formatAppointmentsList(ticket_number, appointments, offset, limit, verbosity, autoCompactNotice, response.total));
   } catch (error) {
     return toolErrorResponse(`Erro ao listar apontamentos do ticket #${ticket_number}`, error);
   }

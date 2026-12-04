@@ -10,13 +10,23 @@
  * item (origem, online/atendente, aguardando, cancelado/avaliacao).
  */
 
-const { footer, pagination, dateTime, renderWithinBudget, cutCountLabel } = require('./format');
+const { footer, pagination, dateTime, renderWithinBudget, cutCountLabel, pageCountLabel } = require('./format');
 const { ticketLine } = require('./chatTicket');
 const { assumedAtLine, personLine, originLabel, waitingLabel } = require('./chatFields');
 const { createdAtFilterSchemaProperties, paginationSchemaProperties, startedByFilterSchemaProperty } = require('./schemaProps');
 const { commonChatListFilters } = require('./chatFilters');
 const { textResponse } = require('./response');
 const { errorResponse, toolErrorResponse, withValidationResponse } = require('./errors');
+
+/**
+ * Frase comum as descriptions das 4 listagens de chats (A1 da spec 2026-12-03):
+ * qual filtro de data usar para "chats do periodo" e como contar sem paginar.
+ * Escrita para o modelo barato (Luna/Haiku) resolver a contagem sem deducao.
+ */
+const CHAT_LIST_COUNT_HINT =
+  'Período: para "chats do período" use created_at_start/created_at_end (chats abertos no período). ' +
+  'Para CONTAR, cite o total do cabeçalho ("N de TOTAL") ou o "Total" da paginação e não pagine; diga ao usuário qual critério de data usou. ' +
+  'Cada item mostra criação, entrada na fila do departamento, assumido em e última mensagem do cliente.';
 
 /**
  * Propriedades de schema comuns as 4 listagens de chats: paginacao + filtros
@@ -100,6 +110,20 @@ async function executeChatList({ request, offset, noun, emptyTitle, emptyHint, r
 }
 
 /**
+ * Linha "Entrou na fila em:" (`department.selected_at`, momento em que o chat
+ * entrou na fila do departamento). Dado analitico: aparece em rich e compact;
+ * omitida quando a API nao devolve o campo.
+ *
+ * @param {object|null} department
+ * @param {string} verbosity
+ * @returns {string}
+ */
+function queueEntryLine(department, verbosity) {
+  if (!department?.selected_at) return '';
+  return `   Entrou na fila em: ${dateTime(department.selected_at, verbosity)}\n`;
+}
+
+/**
  * Linhas comuns a todo item de listagem de chat, de "Cliente:" ate "Assumido em:".
  * Cada linha e indentada e termina em '\n'.
  *
@@ -116,6 +140,7 @@ function chatItemBody(chat, verbosity) {
   return (
     `   Cliente: ${clientName} | ${personLine(chat.requestor)}\n` +
     `   Departamento: ${department}\n` +
+    queueEntryLine(chat.department, verbosity) +
     ticketLine(chat.ticket) +
     `   Última msg do cliente em: ${lastClientMessage}\n` +
     `   Criado em: ${createdAt}\n` +
@@ -142,8 +167,7 @@ function formatChatList(chats, { title, formatItem, offset, limit, verbosity, to
   const currentOffset = Number.parseInt(offset) || 1;
   const currentLimit = Number.parseInt(limit) || 20;
 
-  const plural = chats.length === 1 ? '' : 's';
-  const head = `**${title}** (${chats.length} encontrado${plural})\n\n`;
+  const head = `**${title}** (${pageCountLabel(chats.length, total)})\n\n`;
   const truncatedHead = (shown) => `**${title}** (${cutCountLabel(shown, total, chats.length, 'encontrados')})\n\n`;
   const parts = chats.map((chat, index) => formatItem(chat, index, v) + '\n');
 
@@ -239,6 +263,6 @@ function defineChatListSlice({
 }
 
 module.exports = {
-  chatItemBody, formatChatList, chatListFilterSchemaProperties, executeChatList,
-  onlineWaitingChatItem, defineChatListSlice
+  chatItemBody, queueEntryLine, formatChatList, chatListFilterSchemaProperties, executeChatList,
+  onlineWaitingChatItem, defineChatListSlice, CHAT_LIST_COUNT_HINT
 };

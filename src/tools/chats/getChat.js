@@ -14,7 +14,7 @@ const { originLabel, waitingLabel, personLine } = require('../_shared/chatFields
 
 const schema = {
   name: 'get_chat',
-  description: 'Exibir detalhes de um chat específico pelo id. Retorna card com status, cliente, responsável, departamento, origem, avaliação e datas.',
+  description: 'Exibir detalhes de um chat específico pelo id. Retorna card com status, cliente, responsável, departamento, origem, avaliação e datas (criação, entrada na fila do departamento, assumido em, última mensagem do cliente).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -44,6 +44,10 @@ function formatChatCard(chat, verbosity) {
   const updatedAt = dateTime(chat.updated_at, verbosity);
   const assumedAt = dateTime(chat.assumed_at, verbosity);
   const lastClientMessage = dateTime(chat.last_client_message, verbosity);
+  // Entrada na fila do departamento: dado analitico, nos dois modos; omitida sem o campo
+  const queueEntry = chat.department?.selected_at
+    ? `**Entrou na fila em:** ${dateTime(chat.department.selected_at, verbosity)}\n`
+    : '';
 
   return (
     `**Chat #${id}**\n\n` +
@@ -53,6 +57,7 @@ function formatChatCard(chat, verbosity) {
     `**Cliente:** ${clientName}\n` +
     `**${personLine(chat.requestor, { includeEmail: true })}**\n` +
     `**Departamento:** ${department}\n` +
+    queueEntry +
     `**Responsável:** ${responsible}\n\n` +
     `**Origem:** ${origin}\n` +
     `**Iniciado por:** ${startedBy}\n` +

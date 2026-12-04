@@ -373,6 +373,16 @@ async function runFeedbackReport(args, ctx, cfg) {
  * (`truncatedTitle(shown)`) + cabecalho da tabela. Sem `truncatedTitle`, nao ha
  * cabecalho de corte (o render usa o `head` normal).
  */
+/**
+ * Paragrafo comum as descriptions dos 2 relatorios de avaliacao (A6 da spec
+ * 2026-12-03): a API soma todos os `responsible_ids` num resumo unico.
+ * @param {string} noun - 'chats' | 'tickets'
+ * @returns {string}
+ */
+function perResponsibleHint(noun) {
+  return `**Média POR PESSOA (por atendente):** responsible_ids com vários IDs devolve UM resumo somado de todos, não um por pessoa. Para a média de cada atendente, faça uma chamada por responsável (responsible_ids com 1 ID por chamada) e monte a tabela; ou use include_list=true e agrupe a lista por responsável e nota (a lista é paginada: confira se leu todos os ${noun} avaliados).`;
+}
+
 function withTitle(truncatedTitle, tableHead) {
   return typeof truncatedTitle === 'function' ? (shown) => truncatedTitle(shown) + tableHead : undefined;
 }
@@ -395,4 +405,4 @@ function compactListRenderer(tableHead, rowFn) {
   });
 }
 
-module.exports = { runFeedbackReport, withTitle, compactListRenderer };
+module.exports = { runFeedbackReport, withTitle, compactListRenderer, perResponsibleHint };

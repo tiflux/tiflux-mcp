@@ -16,6 +16,7 @@ const ClientFingerprint = require('../telemetry/ClientFingerprint');
 const { MAX_BASE64_BYTES_25MB } = require('../tools/_shared/fileValidation');
 
 const DEFAULT_TIMEOUT_MS = 15000;
+const WRITE_UNCERTAIN_WARNING = 'A operação pode ter sido aplicada; confira o estado antes de repetir.';
 
 /** Opcao de request sem retry (escritas nao idempotentes / exclusoes). */
 const NO_RETRY = Object.freeze({ maxRetries: 0 });
@@ -147,18 +148,19 @@ class TiFluxAPI {
   /**
    * Constroi retryCondition baseado no metodo HTTP.
    *
-   * Regra (Decisao 3c): GETs sao idempotentes → retenta em 429+5xx;
-   * writes (POST/PUT/DELETE) so retentam em 429 e erros de rede/timeout,
-   * nunca em 5xx — evita criar duplicatas se o server persistiu antes
-   * do response falhar.
+   * Regra: GETs sao idempotentes → retentam em 429, 5xx (ate 2 tentativas),
+   * timeout e erro de rede. Escritas (POST/PUT/DELETE/PATCH) retentam **so em
+   * 429** — a API rejeitou e nada executou. Timeout/erro de rede em escrita NAO
+   * retentam: a 1a tentativa pode ter sido aplicada (ex.: cancelar de novo dava
+   * 422 "ja cancelado" e o MCP reportava falha num ticket cancelado).
    */
   _retryConditionForMethod(method) {
     const isRead = method === 'GET';
     return (error, attempt) => {
-      if (error instanceof TimeoutError || error instanceof NetworkError) return true;
       if (error && error.statusCode === 429) return true;
-      if (isRead && error && error.statusCode >= 500 && attempt < 2) return true;
-      return false;
+      if (!isRead) return false;
+      if (error instanceof TimeoutError || error instanceof NetworkError) return true;
+      return Boolean(error && error.statusCode >= 500 && attempt < 2);
     };
   }
 
@@ -166,19 +168,20 @@ class TiFluxAPI {
    * Converte excecoes do HttpClient para o shape `{ error, status }` que
    * os handlers MCP consomem. Preserva semantica do codigo antigo.
    */
-  _convertErrorToResponse(error, endpoint, method) {
+  _convertErrorToResponse(error, endpoint, method, timeoutMs = DEFAULT_TIMEOUT_MS) {
     if (error instanceof TimeoutError) {
       this.logger.error('TiFlux API request timeout', {
-        endpoint, method, timeoutMs: DEFAULT_TIMEOUT_MS, error: error.message
+        endpoint, method, timeoutMs, error: error.message
       });
-      return { error: `Timeout na requisição (${DEFAULT_TIMEOUT_MS / 1000}s)`, status: 'TIMEOUT' };
+      const message = `Timeout na requisição (${Math.round(timeoutMs / 1000)}s)`;
+      return { error: this._withWriteWarning(message, method), status: 'TIMEOUT' };
     }
 
     if (error instanceof NetworkError) {
       this.logger.error('TiFlux API network error', {
         endpoint, method, error: error.message, code: error.code
       });
-      return { error: `Erro de conexão: ${error.message}`, status: 'CONNECTION_ERROR' };
+      return { error: this._withWriteWarning(`Erro de conexão: ${error.message}`, method), status: 'CONNECTION_ERROR' };
     }
 
     if (error instanceof APIError) {
@@ -200,6 +203,16 @@ class TiFluxAPI {
       endpoint, method, error: error?.message, stack: error?.stack
     });
     return { error: `Erro interno: ${error?.message || 'desconhecido'}`, status: 'INTERNAL_ERROR' };
+  }
+
+  /**
+   * Timeout/erro de rede em escrita: mantem o inicio da mensagem (o Assistente IA
+   * casa `Timeout na requisição|Erro de conexão` na linha `Mensagem:`) e avisa
+   * que a operacao pode ter sido aplicada — escrita nao retenta nesses casos.
+   */
+  _withWriteWarning(message, method) {
+    if (!method || method === 'GET') return message;
+    return `${message}. ${WRITE_UNCERTAIN_WARNING}`;
   }
 
   /**
@@ -265,7 +278,7 @@ class TiFluxAPI {
 
       return { data: response.data, status: response.statusCode, headers: response.headers };
     } catch (error) {
-      return this._convertErrorToResponse(error, endpoint, method);
+      return this._convertErrorToResponse(error, endpoint, method, requestOptions.timeout ?? DEFAULT_TIMEOUT_MS);
     }
   }
 
@@ -1396,7 +1409,7 @@ class TiFluxAPI {
     params.append('offset', validOffset);
     params.append('limit', validLimit);
 
-    return await this.makeRequest(`/tickets/${encodeURIComponent(ticketNumber)}/internal_communications?${params.toString()}`);
+    return this._withTotalItems(await this.makeRequest(`/tickets/${encodeURIComponent(ticketNumber)}/internal_communications?${params.toString()}`));
   }
 
   /**
@@ -1744,7 +1757,7 @@ class TiFluxAPI {
     if (filters.can_open_ticket !== undefined) params.append('can_open_ticket', filters.can_open_ticket);
     if (filters.include_entity_fields) params.append('include_entity_fields', 'true');
 
-    return await this.makeRequest(`/clients/${encodeURIComponent(clientId)}/requestors?${params.toString()}`);
+    return this._withTotalItems(await this.makeRequest(`/clients/${encodeURIComponent(clientId)}/requestors?${params.toString()}`));
   }
 
   /**
@@ -2698,7 +2711,7 @@ class TiFluxAPI {
     if (filters.name) params.append('name', filters.name);
     if (filters.social_revenue) params.append('social_revenue', filters.social_revenue);
 
-    return await this.makeRequest(`/clients?${params.toString()}`);
+    return this._withTotalItems(await this.makeRequest(`/clients?${params.toString()}`));
   }
 
   /**
@@ -3334,8 +3347,10 @@ class TiFluxAPI {
    *   include_valorization: boolean (opt-in)
    *   offset: nº da página (min 1, default 1)
    *   limit: itens/pág (default 20, max 200)
+   * @param {object} [requestOptions] - repassado ao HttpClient (ex.: o relatório
+   *   paginado limita `timeout`/`maxRetries` ao prazo da Lambda)
    */
-  async listAppointmentsGlobal(filters = {}) {
+  async listAppointmentsGlobal(filters = {}, requestOptions = {}) {
     const params = new URLSearchParams();
 
     params.append('offset', Math.max(1, parseInt(filters.offset) || 1));
@@ -3350,7 +3365,7 @@ class TiFluxAPI {
     if (filters.contract_group_ids) params.append('contract_group_ids', filters.contract_group_ids);
     if (filters.include_valorization === true) params.append('include_valorization', 'true');
 
-    const response = await this.makeRequest(`/appointments?${params.toString()}`);
+    const response = await this.makeRequest(`/appointments?${params.toString()}`, 'GET', null, {}, requestOptions);
     return this._attachTotalItems(response);
   }
 

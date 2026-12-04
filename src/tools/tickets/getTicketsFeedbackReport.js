@@ -32,7 +32,7 @@
  * Chaves não-admin recebem 403 com error_code 40301.
  */
 
-const { runFeedbackReport, withTitle, compactListRenderer } = require('../_shared/feedbackReport');
+const { runFeedbackReport, withTitle, compactListRenderer, perResponsibleHint } = require('../_shared/feedbackReport');
 const { feedbackReportSchemaProperties, FEEDBACK_FILTER_KEYS } = require('../_shared/schemaProps');
 const { row, truncate, renderWithinBudget } = require('../_shared/format');
 
@@ -59,6 +59,8 @@ const schema = {
 
 **Filtros:** desk_ids (mesas), client_ids (clientes) e responsible_ids (até 15 cada). Departamento e grupo técnico não existem neste relatório (são de chats): department_ids/technical_group_ids enviados dão erro local, sem chamar a API. Mesa sem acesso para a sua chave → erro 403 da API citando a mesa.
 
+${perResponsibleHint('tickets')}
+
 **Coluna #:** é o NÚMERO do ticket (ticket_number), o mesmo usado em get_ticket — não o id interno da avaliação.
 
 **Fluxo de enriquecimento de um ticket avaliado:**
@@ -69,7 +71,8 @@ const schema = {
 Exemplos de uso:
 - "Como estão as avaliações de tickets desta semana?" → start_date/end_date da semana
 - "Compare satisfação de tickets este mês vs mês passado" → start_date/end_date do mês atual, compare automático
-- "Quais tickets receberam nota baixa com comentário?" → include_list=true + filtrar client-side`,
+- "Quais tickets receberam nota baixa com comentário?" → include_list=true + filtrar client-side
+- "Média de avaliação de cada atendente no mês" → uma chamada por responsável (responsible_ids com 1 ID cada)`,
   inputSchema: {
     type: 'object',
     properties: feedbackReportSchemaProperties(

@@ -177,6 +177,20 @@ O servidor suporta dois modos de verbosidade para controlar o consumo de tokens:
 
 > **`compact` remove formatação, nunca dado.** Itens pedidos explicitamente por parâmetro
 > (`include_list`, `include_valorization`) são sempre renderizados, nos dois modos.
+>
+> **`compact` tira decoração, nunca dado analítico (desde a v2.81.0).** Nas listagens usadas em
+> análise (tickets, chats, relatórios de avaliação e de apontamentos), datas (criação,
+> fechamento/finalização, entrada na fila), duração, veredito de SLA, avaliação, responsável e
+> última resposta aparecem **nos dois modos** sempre que a API os devolve. O `compact` encurta
+> rótulo, emoji e quebra de linha, mas não remove esses campos. Ferramenta nova segue a mesma regra.
+
+#### Contagem no cabeçalho das listagens (v2.81.0)
+
+O cabeçalho de `list_inbox_chats`, `list_my_chats`, `list_in_attendance_chats`, `list_archived_chats`,
+`list_clients`, `list_requestors`, `list_appointments` e `list_internal_communications` diz
+`N de TOTAL` quando a API informa o total do filtro (header `X-Total-Items`) e `N nesta página`
+quando não informa — ex.: `**Chats Arquivados** (20 de 5644)`. Antes dizia `(N encontrados)`, que era
+o tamanho da página e parecia o total. O `list_tickets` não muda (`Tickets (N de T):`).
 
 #### Formato dos valores em `compact`
 
@@ -209,7 +223,10 @@ Em `list_tickets`, a linha `compact` de cada ticket traz cliente, mesa, status, 
 responsável, prioridade, catálogo e o dia de criação (`criado YYYY-MM-DD`, dia em horário
 de Brasília); em ticket aberto, também o vencimento do SLA (`| resolução vence …`,
 `| atendimento vence …`, `| pausado`; ` (estourado)` depois da data quando o prazo já passou e o
-SLA estourou). A descrição fica fora (use `get_ticket`).
+SLA estourou). Desde a v2.81.0, sempre no fim da linha: em ticket fechado, o veredito do SLA
+(`| solução no prazo|fora do prazo · 1º atendimento no prazo|fora do prazo`; mesa sem SLA não mostra),
+a duração (`| durou Xd Yh` no fechado, `| aberto há Xd` no aberto) e, quando a API informa, quem respondeu por último
+(`| última resposta: cliente|atendente`). A descrição fica fora (use `get_ticket`).
 
 > **Contrato de saída:** rótulos de SLA, marcador de corte, cabeçalhos de página e formato de
 > data são estáveis — há consumidores que parseiam o texto. Mudar um deles pede bump minor e
@@ -294,6 +311,17 @@ Exemplo de erro da API com dica (mesa que exige prioridade):
 **Como resolver:** A mesa exige prioridade: chame list_desk_priorities com o desk_id e informe priority_id.
 ```
 
+#### Retentativa automática: leitura × escrita (v2.81.0)
+
+- **Leitura (`GET`):** repete sozinha em `429`, `5xx` (até 2 vezes), timeout e erro de rede.
+- **Escrita (`POST`/`PUT`/`DELETE`/`PATCH`):** repete **só em `429`** (a API recusou e nada foi feito).
+  Timeout e erro de rede em escrita **não** repetem: a 1ª tentativa pode ter sido aplicada (ex.: o
+  ticket foi cancelado, mas a resposta não chegou). A mensagem mantém o início de sempre e avisa:
+  `**Mensagem:** Timeout na requisição (15s). A operação pode ter sido aplicada; confira o estado antes de repetir.`
+  (com erro de rede: `Erro de conexão: … A operação pode ter sido aplicada; …`). Antes, a escrita repetia
+  depois do timeout e podia devolver erro (`422 já cancelado`) para uma operação que tinha dado certo.
+- Contratos e `merge_ticket` continuam sem nenhuma repetição automática, nem em `429` (ver `update_contract`).
+
 As linhas `**Código:**` e `**Mensagem:**` não mudam de formato. Hoje a dica automática cobre as exigências de mesa na criação e na atualização de ticket (prioridade, item de catálogo e solicitante), desde a v2.71.0 o "Can't update ticket to first stage" do `update_ticket` e, desde a v2.72.0, as recusas conhecidas de `close_ticket`, `cancel_ticket` e `create_ticket` (ver abaixo). Desde a v2.70.0, todas as ferramentas que validam parâmetro obrigatório usam o formato `Problema` / `Como resolver` quando ele falta (ou respondem com uma mensagem própria, listada mais abaixo); nenhuma devolve mais erro de protocolo por parâmetro ausente quando a chamada traz `arguments` (mesmo vazio, `{}`). Com `arguments` omitido, a garantia vale para todas menos 5 ferramentas ainda não ajustadas (`list_clients`, `list_tickets`, `create_ticket`, `search_requestor` e `create_internal_communication`), que nesse caso seguem devolvendo erro de protocolo: envie sempre `arguments`, nem que seja `{}`. Sempre que existe uma ferramenta que descobre o valor, a dica diz qual é: sem `ticket_number` aponta `list_tickets`; sem `client_id`, `search_client` ou `list_clients`; sem `requestor_id`, `list_requestors` ou `search_requestor`; sem o `id` de um endereço ou contato, `list_client_addresses` ou `list_client_contacts`; sem `contract_id` ou `contract_group_id`, `list_contracts` (o grupo é a linha "· grupo"); sem `knowledge_id`, `list_knowledges`; sem `folder_id` ou `knowledge_folder_ids`, `list_knowledge_folders`; sem `reminder_id`, `list_consumption_reminders`; sem `entity_id`, `list_entities`; sem `entity_field_id`, `list_entity_fields`; sem `equipment_id`, `list_equipments`; sem `equipment_type_id`, `list_equipment_types`; sem `technical_group_id`, `list_technical_groups`; sem `role_group_id`, `list_role_groups`; sem a mesa (`desk_id` ou `desk_name`) em `search_stage` e `search_catalog_item`, `list_desks`; sem o `id` de um usuário, `search_user`; de um chat, `list_my_chats`, `list_inbox_chats` ou `list_in_attendance_chats`; de um catálogo, área ou item de serviço, `list_services_catalogs`, `list_services_catalog_areas` ou `list_services_catalog_items`; de um campo personalizado, subcampo ou opção, `list_entities`, `list_entity_fields` ou `list_entity_field_options`; sem `integration_id` em `send_message`, `list_whatsapp_cloud_templates` ou `list_gupshup_templates`; e `entities` vazio em `update_client_entities`/`update_requestor_entities`, `list_entities` e `list_entity_fields`. Onde não há ferramenta de descoberta (nome, e-mail, telefone, horário), a dica diz o formato esperado. Parâmetro presente mas malformado só recebe esse formato onde a ferramenta confere o valor antes de chamar a API (por exemplo, `delete_requestor` e as ferramentas de contrato recusam ID que não seja inteiro positivo, com a mesma dica do ID ausente; `create_appointment` recusa `attendance`, `attendance_kind` e IDs de valorização que não sejam inteiros; desde a v2.71.0, todas as ferramentas de ticket e de comunicação interna (além de `create_appointment` e `list_appointments`) recusam `ticket_number` que não seja só o número, com ou sem `#`; datas, `limit` e `events_limit` fora do formato nas ferramentas de contrato também saem assim; `list_appointments_global` e `list_appointments_report` recusam, sem chamar a API, `start_date`/`end_date` que não existam no calendário (`2026-13-01`, `2026-02-30`, `31/02/2026`) e `end_date` anterior a `start_date` quando as duas vêm em `YYYY-MM-DD`; os outros formatos de data que a API aceita (`01/11/2026`, `2026-11-1`, `2026-11-01T00:00:00`) e qualquer formato que a ferramenta não reconheça seguem para a API como vieram; `list_pre_appointments` recusa `ticket_number` que não seja só o número (desde a v2.72.0 aceita `#123`, como as demais de ticket); `"0"`/`"000"` também são recusados como número de ticket (v2.72.0); `update_my_profile` recusa campo em branco; `list_role_group_users` recusa `email` que não seja texto ou passe de 255 caracteres; as ferramentas de recurso e de usuário e as de escrita de chat (`update_chat`, `archive_chat`, `cancel_chat`, `send_message`) recusam ID que não seja inteiro); nas demais, o valor segue para a API e a resposta vem como erro da API (`Código`/`Mensagem`). Ficam de fora, com mensagem própria, as validações específicas de `list_tickets`, `get_tickets_comparison`, `get_tickets_feedback_report`, `merge_ticket`, `search_requestor` (que pede ao menos um filtro), `list_appointments_global` e `list_appointments_report` (período ausente e filtros), `get_chats_feedback_report` (período), `get_desk`, `list_desk_priorities` e `list_desk_services_catalogs` (mesa ausente: "Erro de validacao"), `create_desk` ("Erro de validação ao criar mesa"), `list_services_catalog_areas` e `list_services_catalog_items` ("Parâmetro obrigatório ausente"), `update_my_profile` e `update_user` ("Nenhum campo para atualizar"), os resultados de busca do `search_catalog_item` (nenhum item, vários itens), as regras de valorização do `create_appointment` ("Regra de negócio violada"), o título obrigatório do `create_knowledge_folder`, o "nenhum campo para atualizar" de `update_contract`, `update_knowledge`, `update_knowledge_folder` e `update_consumption_reminder`, e os percentuais/e-mails dos lembretes de consumo, além de checagens pontuais como limite de itens ou de anexos.
 
 **New in v2.71.0 — erros das ferramentas de ticket:**
@@ -327,6 +355,8 @@ A genérica `Can not be blank` não ganha dica (o campo já aparece em `Detalhes
 
 ### get_ticket
 Retrieve a specific ticket by ID with comprehensive information including hierarchy (parent ticket and child tickets/sub-tasks; a merged ticket shows "Agrupado no ticket #N" instead of "Ticket pai", and the main ticket's children may include merged tickets), requestor, checklists summary, status, priority, desk, stage, catalog, responsible, client, audit data, SLA and URLs.
+
+**New in v2.81.0:** the description tells the agent that "protocolo" does not exist in the API: the number a client calls a protocol is usually the ticket number (use it here) or a chat ID (try `get_chat`); if neither matches, search with `list_tickets` `search`.
 
 **Parameters:**
 - `ticket_number` (string, required): Number of the ticket to retrieve
@@ -420,6 +450,8 @@ Create a new ticket in Tiflux. **Required:** `title`, `description`, the client 
 
 ### update_ticket
 Update an existing ticket in Tiflux. **Changing the ticket's client is not possible through the API — use the TiFlux interface** (the API v2 rejects `client_id` on update with a 400, which used to fail the whole call). Supports transferring a ticket to another desk — when `desk_id`/`desk_name` is provided without an explicit `stage_id`/`stage_name`, the MCP automatically resolves the first stage of the destination desk (the stage with `first_stage: true`, or the one with the lowest index as a fallback), preventing invalid-stage errors.
+
+**Batch (v2.81.0):** Works on one ticket per call: for a batch, list with `list_tickets` and call once per ticket; a failure on one does not stop the others.
 
 **Parameters:**
 - `ticket_number` (string, required): Number of the ticket to update (e.g. "123", "456")
@@ -535,7 +567,9 @@ Update custom fields (entities) of a ticket in Tiflux. Supports up to 50 fields 
 ```
 
 ### cancel_ticket
-Cancel a specific ticket in Tiflux. A ticket with appointments cannot be cancelled (the API answers 422 `Already has appointments!`); an already cancelled ticket also answers 422. A cancelled ticket can be reopened with `reopen_ticket`.
+Cancel a specific ticket in Tiflux. A ticket with appointments cannot be cancelled (the API answers 422 `Already has appointments!`); an already cancelled ticket also answers 422. A cancelled ticket can be reopened with `reopen_ticket`. Works on one ticket per call: for a batch, list with `list_tickets` and call once per ticket; a failure on one does not stop the others (same sentence in `update_ticket`, `close_ticket` and `reopen_ticket`).
+
+**New in v2.81.0:** a timeout no longer repeats the cancel — the message says it may have been applied (see "Retentativa automática").
 
 **New in v2.71.0:** a 422 shows the reason under `**Detalhes:**` (e.g. `• **base:** Already has appointments!`) instead of the tail "Verifique se o ticket existe"; `Código`/`Mensagem` are unchanged. The success message now says the ticket can be reopened with `reopen_ticket` (before: "não pode mais receber atualizações").
 
@@ -553,6 +587,8 @@ Cancel a specific ticket in Tiflux. A ticket with appointments cannot be cancell
 
 ### list_tickets
 List tickets with filtering options. Catalog and priority are automatically shown in every ticket card — no extra API calls needed (already included in `GET /tickets` response). The listing already includes both the **opening** date/time (`Criado em`, with time in `rich`) and, when the ticket is closed or cancelled, the **closing** date/time (`Fechado em` in `rich`; `| fechado ...` suffix in `compact`) — there's no need to call `get_ticket` per ticket just to get these dates. On **open** tickets it also shows the **SLA deadline** (resolution, pending first attendance, and whether the SLA is paused) — no `get_ticket` per ticket is needed to know when each one is due. Each `rich` card also shows the **requestor** (`Solicitante: <name>`, omitted when the ticket has none). The API does not sort by SLA deadline: the consumer sorts. With `sla_expiring_before` + `limit: 200`, one page usually covers the whole desk.
+
+**New in v2.81.0 (both `rich` and `compact`):** on **closed** tickets, the SLA verdict computed by the API in the list itself (`solução no prazo`/`fora do prazo` from `attend_sla_solution`, `1º atendimento no prazo`/`fora do prazo` from `attend_sla`; desks without SLA show nothing); on every ticket, the **duration** (`durou Xd Yh` from creation to closing; `aberto há Xd` while open) and, when the API returns it, **who answered last** (`última resposta: cliente|atendente`, from `last_answer_type`; omitted when null). `compact` appends them at the **end** of the line (the first columns keep their positions); `rich` adds one line each (`🎯 **SLA:**`, `⏳ **Duração:**`, `💬 **Última resposta:**`), never glued to `Fechado em`/`Criado em`. Workaround for "no answer from the client for N days": `filter_by="open"` + `update_end_datetime=<today − N days>` and keep the `última resposta: atendente` items (items without `última resposta` have no data: report how many were left out) — approximate, since any update changes the update date.
 
 **Parameters:**
 - `desk_ids` (string, optional): Comma-separated desk IDs (e.g., "1,2,3") — **max 15**. Duplicates are removed and, above 15, only the first 15 are applied with a warning in the response. The same applies to `client_ids`, `stage_ids`, `responsible_ids` and `requestor_ids`.
@@ -604,6 +640,8 @@ List tickets with filtering options. Catalog and priority are automatically show
 | "which tickets' SLA is due today in desk X?" | `desk_name` + `sla_expiring_before=<end of today>` + `limit=200` — each line already shows the deadline or `pausado` (1 call) |
 | "open tickets in desk X about API" | `desk_name` + `filter_by="open"` + `search="API"` |
 | "tickets updated since Monday in desk X" | `desk_name` + `update_start_datetime` |
+| "how many closed late in 2025 in desk X?" | `desk_name` + `date_type="solved_in_time"` + `filter_by="closed"` + 2025 + `limit=200`; count the `solução fora do prazo` items (`group_by` has no SLA) |
+| "open tickets without a client answer for 5 days in desk X" | `desk_name` + `filter_by="open"` + `update_end_datetime=<today − 5 days>`; keep `última resposta: atendente` (approximate) |
 
 **Zero-result diagnostics:** When the response is empty (no tickets), the MCP automatically runs up to 2 sonda API calls to tell the AI *why* — whether it's the status filter, the date range, or a genuine zero for this scope.
 
@@ -822,6 +860,8 @@ Buckets (atual/anterior): 2026-01:10/8 · 2026-02:5/4
 ### get_tickets_feedback_report
 Relatório de avaliações de atendimento (CSAT) de tickets com comparação automática de período. Retorna métricas de satisfação (média, avaliados, finalizados, taxa de resposta) com deltas entre dois períodos, e opcionalmente a lista de tickets avaliados com comentários.
 
+**Average per person (v2.81.0):** `responsible_ids` with several IDs returns **one summed summary**, not one per person (the API has no grouping by responsible). For each attendant's average, call once per responsible (`responsible_ids` with 1 ID) — or use `include_list=true` and group the list by responsible and rating (the list is paginated). With `include_list` in `compact`, the list is one line per item: `ticket|cliente|responsavel|mesa|nota|data|comentario`.
+
 **When to use vs other tools:**
 - **CSAT / satisfaction ratings for TICKETS** → `get_tickets_feedback_report` (this tool)
 - **CSAT / satisfaction ratings for CHATS** → `get_chats_feedback_report`
@@ -911,6 +951,8 @@ Relatório de avaliações de atendimento (CSAT) de tickets com comparação aut
 ### close_ticket
 Close a specific ticket in Tiflux. Preconditions enforced by the API (the desk decides which apply): at least one appointment (the most common; add one with `create_appointment`); the ticket cannot be in the first stage; the desk may require a responsible, a catalog item and required fields/checklists filled (check with `get_ticket_checklists`); and at least one answer from an agent (`create_ticket_answer` — an answer registered as the client does not count). On an internal desk without appointments, the API requires at least one internal communication instead (`create_internal_communication`); an answer to the client does not count.
 
+**Batch (v2.81.0):** Works on one ticket per call: for a batch, list with `list_tickets` and call once per ticket; a failure on one does not stop the others.
+
 **New in v2.79.0:** the internal-desk refusal (`There must be at least one internal communication to close this ticket`) gets `**Como resolver:**` pointing to `create_internal_communication` (the agent no longer tries `create_ticket_answer`, which does not satisfy it).
 
 **New in v2.71.0:** when the API refuses (422), the error keeps `Código`/`Mensagem` and adds `**Detalhes:**` with the reason per field (e.g. `• **stage_id:** Can't close ticket in first stage`) followed by "O TiFlux recusou o fechamento pelos motivos acima" (before: the tail "Verifique se o ticket existe e se você tem permissão para fechá-lo").
@@ -993,6 +1035,8 @@ Search for clients by name (shortcut — name-only). Use `list_clients` for full
 
 ### list_clients
 List clients with filters and pagination. Full version of `search_client` — accepts status, name, and CPF/CNPJ filters.
+
+**Header (v2.81.0):** `N de TOTAL` (`X-Total-Items`) or `N nesta página` — was `N encontrados`, the page size.
 
 **Parameters:**
 - `active` (boolean, optional): Filter by status: true = active only, false = inactive only. Omit for all.
@@ -1504,6 +1548,8 @@ A non-`403` hard error (e.g. 5xx) on the primary endpoint is surfaced instead of
 ### list_requestors
 List the requestors of a specific client (canonical per-client listing — `GET /clients/{id}/requestors`, aligned with `list_clients`). Use `search_requestor` when you need a cross-client search with the fallback chain; use `list_requestors` for the requestor catalog of a known client.
 
+**Header (v2.81.0):** `N de TOTAL` (`X-Total-Items`) or `N nesta página` — was `N encontrados`, the page size.
+
 **Parameters:**
 - `client_id` (number, required): Client whose requestors will be listed
 - `name` (string, optional): Filter by name (partial match)
@@ -1760,6 +1806,8 @@ Create a new internal communication in a ticket.
 
 ### list_internal_communications
 List internal communications for a ticket.
+
+**Header (v2.81.0):** `N de TOTAL` (`X-Total-Items`) or `N nesta página` — was `N encontrados`, the page size.
 
 **Parameters:**
 - `ticket_number` (string, required): Ticket number to list communications
@@ -2172,6 +2220,8 @@ For each event:
 ### reopen_ticket
 Reopen a closed or canceled ticket. Tickets that have been billed cannot be reopened.
 
+**Batch (v2.81.0):** Works on one ticket per call: for a batch, list with `list_tickets` and call once per ticket; a failure on one does not stop the others.
+
 **Parameters:**
 - `ticket_number` (integer, required): Ticket number to reopen
 - `disapproval_reason` (string, optional): Becomes a **public answer** to the client on the ticket. Only used when the ticket is closed pending review (then it is required); on a cancelled or already reviewed ticket the API ignores it.
@@ -2336,6 +2386,8 @@ Create a new appointment (work-hour record) on a specific ticket. Supports both 
 ### list_appointments
 List appointments (work-hour records) of a specific ticket with optional filters. When available, each appointment card includes valorization details (attendance type, contract or loose service, contract rider, travel shift, value) and geolocation entries.
 
+**Header (v2.81.0):** `N de TOTAL` (`X-Total-Items`) or `N nesta página` — was `N encontrados`, the page size.
+
 **Parameters:**
 - `ticket_number` (string, required): Ticket number to list appointments from (digits only; `"#123"` is accepted). To find the number, use `list_tickets`.
 - `user_id` (number, optional): Filter by the ID of the user who made the appointment
@@ -2409,6 +2461,8 @@ Paginated list of appointments. Each item shows: appointment ID, date, time rang
 
 ### list_appointments_report
 Generate an aggregated N2 support report: count and total hours per technician for a date range, with optional desk sub-breakdown and grand totals. Supports filtering by client and contract. Ideal for recurring N2 support metrics (how many times and how many hours each N2 technician assisted others in a period).
+
+**New in v2.81.0 — partial report instead of a timeout:** the tool pages through the whole period (200 items per page). Once ~20 s have elapsed it stops asking for more pages and returns what it read, with a warning on top: `⚠️ **Relatório parcial:** … Lidos X de N apontamentos. Datas lidas: A a B. Os totais abaixo são só dos apontamentos lidos, não do período inteiro. Para o relatório completo, reduza o intervalo ou filtre técnicos (user_ids/user_names).` (`compact`: `[parcial: X de N apt lidos (datas A..B) — totais só do lido; …]`). A timeout on page 2+ also returns the partial; a timeout on page 1 answers with an actionable error (`**Mensagem:** Timeout na requisição (15s)` + reduce the range or filter technicians). Below the budget the output is unchanged.
 
 > **Permission note:** Same as `list_appointments_global`. Non-admin users without route-level permission receive a `403` error.
 
@@ -2485,6 +2539,8 @@ When no pre-appointments exist for the ticket, a friendly message is returned (n
 ### get_chat
 Exibir detalhes de um chat específico pelo id. Retorna card com status, cliente, contato/solicitante, departamento, origem, avaliação e datas.
 
+**New in v2.81.0:** `**Entrou na fila em:**` (`department.selected_at`, when the chat entered the department queue), in `rich` and `compact`, omitted when the API does not return it.
+
 **Parameters:**
 - `id` (number, required): Numeric ID of the chat (also accepts numeric string — the handler calls parseInt)
 
@@ -2510,6 +2566,8 @@ Card with all relevant chat fields including:
 
 ### list_inbox_chats
 Listar chats na caixa de entrada (chats não assumidos) em modo atendente, com filtros opcionais de departamento, cliente, origem, data e paginação. Chats em triagem (bot/departamento, sem responsável) não aparecem aqui — use `list_in_attendance_chats` com `status=triage`.
+
+**New in v2.81.0 (the 4 chat listings — inbox, mine, in attendance, archived):** the header says `N de TOTAL` (`X-Total-Items`) or `N nesta página` (was `N encontrados`, the page size); each item gets `Entrou na fila em:` (`department.selected_at`) when present; the description tells the agent to use `created_at_*` for "chats in the period" (opened in the period), to say which date criterion it used, and to count from the total without paging.
 
 **Parameters:**
 - `offset` (number, optional): Page number (default: 1, minimum: 1)
@@ -2595,6 +2653,8 @@ Paginated list of all open chats in the organization. Each item includes origin 
 ### list_archived_chats
 Listar chats arquivados (finalizados ou cancelados) com filtros opcionais de data de criação e finalização. Exibe avaliação do atendimento e status de cancelamento.
 
+**Period criterion (v2.81.0):** `created_at_*` counts chats **opened** in the period; `finished_at_*` counts chats **finished** in the period — the totals differ (e.g. cancelled chats in 2026 on staging: 5,644 by creation × 6,516 by finishing). The description asks the agent to say which one it used and to cite the header total (`20 de 5644`) instead of paging.
+
 **Parameters:**
 - `offset` (number, optional): Page number (default: 1, minimum: 1)
 - `limit` (number, optional): Chats per page (default: 20, max: 200)
@@ -2626,6 +2686,8 @@ Paginated list of archived chats. Each item includes origin (displayed as `_type
 
 ### list_chat_messages
 Listar as mensagens de um chat em ordem cronológica (transcrição da conversa). Retorna autor, horário, texto ou referência de anexo, reply e status de entrega quando disponível. Citação de mensagem de outro chat do mesmo contato (resposta a um atendimento anterior, no WhatsApp) vem marcada "(de atendimento anterior, chat #N)". Áudios trazem a transcrição que já existe no TiFlux (linha Transcrição: "<texto>", em uma linha entre aspas; ou "sem transcrição" / "transcrição indisponível neste chat"). Imagens descritas pela IA do TiFlux (Agente de IA ou triagem) aparecem com "descrição disponível"; com include_image_transcription: true vem a linha Descrição da imagem: "<texto>" (ou "sem descrição" / "descrição indisponível neste chat"); a descrição pode ter ~10 mil caracteres, então use limit pequeno. Na transcrição e na descrição, aspas internas vêm escapadas como \\". Não transcreve nem descreve nada novo, não consome crédito e exige acesso aos recursos de IA do TiFlux (sem acesso, áudio e imagem aparecem só como link). Conteúdo de terceiros (texto, legenda, transcrição, citação) tem marcadores estruturais da transcrição (header de mensagem, separador, heading, citação) escapados com "\\" no início da linha; negrito comum fica intacto. Suporta paginação offset/limit.
+
+**Start of the conversation (v2.81.0):** page 1 (`offset` 1) starts at the first message, so its time is the real start of the conversation (e.g. time to the first agent answer).
 
 **Parameters:**
 - `id` (number, required): Numeric ID of the chat (also accepts numeric string — the handler calls parseInt)
@@ -2787,6 +2849,8 @@ Cancelar (descartar) um chat (`PUT /chats/{id}/cancel`, sem body). A API respond
 
 ### get_chats_feedback_report
 Relatório de avaliações de atendimento (CSAT) de chats com comparação automática de período. Retorna métricas de satisfação (média, avaliados, finalizados, taxa de resposta) com deltas entre dois períodos, e opcionalmente a lista de chats avaliados.
+
+**Average per person (v2.81.0):** `responsible_ids` with several IDs returns **one summed summary**, not one per person. For each attendant's average, call once per responsible (`responsible_ids` with 1 ID) — or use `include_list=true` and group the list by responsible and rating. With `include_list` in `compact`, the list is one line per item: `id|cliente|responsavel|nota|ultima_msg_cliente(aprox_avaliacao)|ticket`.
 
 **When to use vs other tools:**
 - **CSAT / satisfaction ratings for CHATS** → `get_chats_feedback_report` (this tool)
@@ -3591,6 +3655,8 @@ Update a consumption reminder of a contract (`contract_id`) or group (`contract_
 
 ### get_contract_usage
 Get the consumption and balance per billing cycle of an individual contract (not a group) by ID: up to 3 cycles (most recent first, started on or before `base_date`), with contracted/used/balance/% used/surplus in the modality's unit — hours for Horas/Horas cumulativas, R$ for Crédito, ticket count for Por atendimento. New endpoint (`GET /contracts/{id}/usage`, added 2026-10-06).
+
+**Year history (v2.81.0):** each call returns up to 3 cycles. For the year (or any period longer than 3 cycles), call first with `base_date` on the last day of the period, then again with `base_date` one day before the start of the oldest cycle returned (oldest cycle starts 2026-03-01 → `base_date` 2026-02-28; on the start date itself that cycle comes back again), and repeat until the period is covered.
 
 **No cycle of consumption:** contracts in Livre, SaaS/Produto, and Compartilhado (group) modalities never have a billing cycle — the tool says so explicitly (`cycles: []` with a modality-specific message) instead of returning an empty list silently. For other modalities, an empty `cycles` list happens when the contract is expired, pending readjustment, cancelled, has no rider, or `base_date` is past the contract's validity — the tool lists these causes and suggests `get_contract` or an earlier `base_date`.
 
@@ -5044,8 +5110,8 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `POST /tickets/{ticket_number}/client-answers` - Create an answer on behalf of the client (`create_client_answer`). Multipart: `name`, `author_name`, `files[]` (up to 10, 25MB each). Administrators only.
 - `DELETE /ticket_answers/{ticket_answer_id}/files/{id}` - Remove a file from a ticket answer (`delete_ticket_answer_file`)
 - `GET /tickets/{ticket_number}/histories` - Get ticket event history (timeline) with optional filters
-- `GET /tickets` - List tickets with filters (supports `requestor_ids`, `requestor_email`, `services_catalogs_item_ids`, `priority_ids` query params; every `*_ids` filter accepts at most 15 IDs without duplicates — the MCP dedups and cuts with a warning; `requestor_email` is compared exactly, so the MCP sends it in lowercase; response includes `services_catalog` and `priority` per ticket). Also supports `group_by` for aggregated counts — 11 exact values: `day`, `week`, `month`, `desk`, `responsible`, `stage`, `client`, `status`, `day,responsible`, `week,responsible`, `month,responsible` — and returns `{ group_by, date_type, total, buckets: [...] }` instead of a ticket list. Buckets are `{period, count}` for `day`/`week`/`month`/`desk`; the dimension buckets also carry the ID (`responsible_id`, `client_id`, `stage_id`, `status_id`), `stage`/`status` carry the `desk` too, and period × responsible carries `responsible` + `responsible_id` (see "`group_by` by dimension and by period × responsible" under `list_tickets`). **Note:** `group_by` and the aggregated response shape are not documented in the public Swagger as of 2026-11-23; the feature was added in api_rails ticket #96694 and is live in production for `day`/`week`/`month`/`desk`; the dimension and period × responsible values require the API release that accepts them (an older API answers `422`). Used internally by `get_tickets_comparison` (2 calls per invocation, which still accepts only `day`/`week`/`month`/`desk`) and `list_tickets` (with `group_by` param). A documentation request has been registered with the API team.
-- `GET /clients` - Search/list clients (`search_client`, `list_clients`, and `client_name` auto-resolve in `list_tickets` and `create_ticket`)
+- `GET /tickets` - List tickets with filters (supports `requestor_ids`, `requestor_email`, `services_catalogs_item_ids`, `priority_ids` query params; every `*_ids` filter accepts at most 15 IDs without duplicates — the MCP dedups and cuts with a warning; `requestor_email` is compared exactly, so the MCP sends it in lowercase; response includes `services_catalog` and `priority` per ticket). Also supports `group_by` for aggregated counts — 11 exact values: `day`, `week`, `month`, `desk`, `responsible`, `stage`, `client`, `status`, `day,responsible`, `week,responsible`, `month,responsible` — and returns `{ group_by, date_type, total, buckets: [...] }` instead of a ticket list. Buckets are `{period, count}` for `day`/`week`/`month`/`desk`; the dimension buckets also carry the ID (`responsible_id`, `client_id`, `stage_id`, `status_id`), `stage`/`status` carry the `desk` too, and period × responsible carries `responsible` + `responsible_id` (see "`group_by` by dimension and by period × responsible" under `list_tickets`). **Note:** `group_by` and the aggregated response shape are not documented in the public Swagger as of 2026-11-23; the feature was added in api_rails ticket #96694 and is live in production for `day`/`week`/`month`/`desk`; the dimension and period × responsible values require the API release that accepts them (an older API answers `422`). Used internally by `get_tickets_comparison` (2 calls per invocation, which still accepts only `day`/`week`/`month`/`desk`) and `list_tickets` (with `group_by` param). A documentation request has been registered with the API team. Each list item's `sla_info.attend_sla`/`attend_sla_solution` (verdict on closed tickets), `created_at`/`sla_info.solved_in_time` (duration) and `last_answer_type` are shown by `list_tickets` in both modes (v2.81.0).
+- `GET /clients` - Search/list clients (`search_client`, `list_clients`, and `client_name` auto-resolve in `list_tickets` and `create_ticket`); `X-Total-Items` → `list_clients` header `N de TOTAL` (v2.81.0)
 - `GET /clients/{id}` - Get client details (`get_client`)
 - `POST /clients` - Create a new client (`create_client`)
 - `PUT /clients/{id}` - Update client fields (`update_client`)
@@ -5065,7 +5131,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `PUT /clients/{client_id}/contacts/{id}` - Update a contact of a client (`update_client_contact`)
 - `DELETE /clients/{client_id}/contacts/{id}` - Remove a contact from a client (`delete_client_contact`)
 - `GET /requestors` - Search requestors with server-side filtering (`search_requestor`, and `requestor_name`/`requestor_email` auto-resolve in `create_ticket` and `update_ticket`). Used as fallback when the client-scoped route returns 403 or when no `client_id` is available.
-- `GET /clients/{client_id}/requestors` - Client-scoped requestor listing/search. Powers `list_requestors`. **Primary route** for `requestor_name`/`requestor_email` auto-resolve in `create_ticket` and `update_ticket` when `client_id` is known (scoped-first since v2.37.0, eliminates ticket #98515 class of bug). Falls back to global `GET /requestors` on 403.
+- `GET /clients/{client_id}/requestors` - Client-scoped requestor listing/search. Powers `list_requestors`. **Primary route** for `requestor_name`/`requestor_email` auto-resolve in `create_ticket` and `update_ticket` when `client_id` is known (scoped-first since v2.37.0, eliminates ticket #98515 class of bug). Falls back to global `GET /requestors` on 403. `X-Total-Items` → `list_requestors` header `N de TOTAL` (v2.81.0).
 - `GET /clients/{client_id}/requestors/{id}` - Get a single requestor of a client (`get_requestor`; `include_entity_fields` for custom fields).
 - `POST /clients/{client_id}/requestors` - Create a requestor in a client (`create_requestor`). Required: `name`; `email` only when the organization enforces e-mail on requestor registration.
 - `PUT /clients/{client_id}/requestors/{id}` - Update a requestor (`update_requestor`, partial).
@@ -5096,7 +5162,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /desks/{id}/stages` - Get desk stages (`list_tickets`/`update_ticket` request `limit=200` when resolving `stage_name`)
 - `GET /desks/{id}/services-catalogs-items` - Get service catalog items (without filters lists all the desk's items, total in `X-Total-Items`; supports `?name` for server-side search by catalog/area/item name; used by `search_catalog_item` and `list_tickets` `catalog_query` resolver)
 - `POST /tickets/{ticket_number}/internal_communications` - Create internal communication
-- `GET /tickets/{ticket_number}/internal_communications` - List internal communications
+- `GET /tickets/{ticket_number}/internal_communications` - List internal communications (`X-Total-Items` → header `N de TOTAL`, v2.81.0)
 - `GET /tickets/{ticket_number}/internal_communications/{id}` - Get specific internal communication
 - `PUT /tickets/{ticket_number}/internal_communications/{id}` - Update internal communication text (`update_internal_communication`)
 - `DELETE /tickets/{ticket_number}/internal_communications/{id}` - Remove an internal communication (`delete_internal_communication`)
@@ -5116,11 +5182,11 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /appointments` - List global appointments across all tickets with server-side filters (user_ids, desk_ids, client_ids, contract_ids, contract_group_ids, start_date, end_date, include_valorization); returns X-Total-Items header. Response includes `external_user_name`, `valorization.shift_owner_ticket`, and `contract` at the item top level (view :global). Used by `list_appointments_global` and `list_appointments_report`.
 - `GET /tickets/{ticket_number}/appointments` - List ticket appointments with filters; returns X-Total-Items header. Response includes `external_user_name` and `valorization.shift_owner_ticket`. Used by `list_appointments`.
 - `GET /tickets/{ticket_number}/pre-appointments` - List open (in-progress) time records for a ticket; returns X-Total-Items header. Requires "Criar e editar apontamentos" permission and Tickets license. Used by `list_pre_appointments`.
-- `GET /chats/{id}` - Retrieve chat details. `origin` is an object `{ integration_id, _type, fields }`; displayed as `_type`. `assumed_at` synthesized for legacy chats (may differ from listing)
+- `GET /chats/{id}` - Retrieve chat details. `origin` is an object `{ integration_id, _type, fields }`; displayed as `_type`. `assumed_at` synthesized for legacy chats (may differ from listing). `department.selected_at` shown as "Entrou na fila em" (v2.81.0)
 - `GET /chats/inbox` - List inbox chats. `origin` object → `_type`; `assumed_at` always null (unassumed chats)
 - `GET /chats/mine` - List chats assigned to the authenticated user. `origin` object → `_type`; `assumed_at` raw column
 - `GET /chats/in_attendance` - List chats currently in attendance. `origin` object → `_type`; `assumed_at` raw column
-- `GET /chats/archived` - List archived (finished or canceled) chats. `origin` object → `_type`; `assumed_at` raw column
+- `GET /chats/archived` - List archived (finished or canceled) chats. `origin` object → `_type`; `assumed_at` raw column. `X-Total-Items` → header `N de TOTAL`; `department.selected_at` → "Entrou na fila em"; `created_at_*`/`finished_at_*` are applied before the total (v2.81.0)
 - `GET /chats/{id}/messages` - List messages of a chat in chronological order (`list_chat_messages`). Optional `include_image_transcription=true` returns the AI image descriptions (`media.transcription`)
 - `PUT /chats/{id}` - Update a chat (transfer attendant/department, link ticket)
 - `POST /chats/send_message` - Send a WhatsApp message (free text or HSM template), creating the chat
@@ -5169,8 +5235,8 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /contract-groups/{id}/histories` - Same history for a contract group (`get_contract_history` with `contract_group_id`). Same shape, pagination and permissions.
 - `GET /contracts/readjustments` - Readjustment board: contracts and groups whose current rider ends by the end of the month of `date` (required, `YYYY-MM-DD`), with the rider's values (`list_contract_readjustments`, new 2026-10-22). Filters `client_ids` (CSV) and `contract_type_id`; `offset`/`limit` ≤ 200; `X-Total-Items`. Requires **"Faturar serviços avulsos e contratos"** (role billing, organization-wide) + Tickets License.
 - `GET /contracts/{id}/usage` - Consumption and balance per billing cycle of an individual contract (`get_contract_usage`, new 2026-10-06). Up to 3 cycles, most recent first, up to an optional `base_date`. No group-level equivalent in the API v2. Requires "Visualizar contratos" (atendente) or "Visualizar contrato" (usuário-cliente) permission + Tickets License.
-- `GET /reports/feedbacks/chats` - Chats satisfaction/feedback report (`get_chats_feedback_report`). Returns `summary` (rating_average, chats_evaluated, chats_finished, clients_evaluated, answers_percentage); optional `chats_list` with `chats_list=true`. Requires administrator/reports permission (403 for non-admin).
-- `GET /reports/feedbacks/tickets` - Tickets satisfaction/feedback report (`get_tickets_feedback_report`). Same structure as chats; list items use `tickets_list=true`, `rating` (integer), `revised_in_time` (timestamp), `comments` (plural, may be `""`), `desk_id`/`desk_name`, `ticket_number`/`ticket_title` (the item `id` is the evaluation id, not the ticket number). Filters: `client_ids`, `responsible_ids`, `desk_ids` (`department_ids` → 400; desk without access → 403 `40302`). Requires administrator/reports permission (403 for non-admin).
+- `GET /reports/feedbacks/chats` - Chats satisfaction/feedback report (`get_chats_feedback_report`). Returns `summary` (rating_average, chats_evaluated, chats_finished, clients_evaluated, answers_percentage); optional `chats_list` with `chats_list=true`. Requires administrator/reports permission (403 for non-admin). `responsible_ids` with several IDs returns one summed summary (no per-person grouping).
+- `GET /reports/feedbacks/tickets` - Tickets satisfaction/feedback report (`get_tickets_feedback_report`). Same structure as chats; list items use `tickets_list=true`, `rating` (integer), `revised_in_time` (timestamp), `comments` (plural, may be `""`), `desk_id`/`desk_name`, `ticket_number`/`ticket_title` (the item `id` is the evaluation id, not the ticket number). Filters: `client_ids`, `responsible_ids`, `desk_ids` (`department_ids` → 400; desk without access → 403 `40302`). Requires administrator/reports permission (403 for non-admin). `responsible_ids` with several IDs returns one summed summary (no per-person grouping).
 - `GET /reports/billings/history` - Billing history report (`get_billings_history`). Returns paginated array of billing records with `billing_id`, `billing_date`, `client_id`, `client_name`, `due_date`, `nfe_number`, `paid`, `real_value`, `reversal`, `contracts[]` (`id`, `name`, `kind`). Filters: `billing_start_date`/`billing_end_date` (pair), `due_start_date`/`due_end_date` (pair), `client_id`, `nfe_number`, `ticket_number`, `contract_id`, `contract_group_id`, `_type` (billed|reversed|paid). Header `X-Total-Items` for total count. Requires "Faturar serviços avulsos e contratos" permission + Tickets license (403 code `40301` without permission, `40304` without license).
 - `GET /reports/billings/cycles` - Installments (cycles) of contracts and groups (`list_billing_cycles`). Paginated array with `id`, `billing_date`, `due_date`, `billing_id` (null = pending), `closing_cicle`, `only_surplus`, `contract` (`id`, `name`, `kind`), `contract_rider_id`, `contract_value`/`surplus_value` (null until billed). Filters: `contract_id`, `contract_group_id`, `client_id`, `billing_start_date`/`billing_end_date` (pair), `_type` (billed|pending). Header `X-Total-Items`. Same permission and license as the history (`40301`/`40304`).
 - `GET /reports/billings/pending` - Installments not yet billed, with calculated value (`list_pending_billings`). Paginated array with `kind`, `id` (contract or group), `name`, `client`, `modality` (int), `period` (months), `billing_date`, `due_date`, `closing_cicle`, `only_surplus`, `discount_type`/`discount_value` (percentage as a fraction), `contract_value`, `tax` ("valor fixo mensal"), `surplus_value`, `value`, `value_with_discount`. Filters: `date`, `date_type` (base|due), `client_id`, `contract_id`, `contract_group_id`. Excludes one-off values, extras, travel shifts, automatic-billing contracts and clients in a running batch billing. Header `X-Total-Items`. Same permission and license (`40301`/`40304`).

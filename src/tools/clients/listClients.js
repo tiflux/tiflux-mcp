@@ -8,7 +8,7 @@
 
 const { textResponse } = require('../_shared/response');
 const { apiFailureResponse, toolErrorResponse } = require('../_shared/errors');
-const { footer, pagination } = require('../_shared/format');
+const { footer, pagination, pageCountLabel } = require('../_shared/format');
 const { paginationSchemaProperties } = require('../_shared/schemaProps');
 
 const schema = {
@@ -70,7 +70,7 @@ async function execute(args, { api, verbosity }) {
       );
     }
 
-    let text = `**📋 Clientes (${clients.length} encontrados)**\n\n`;
+    let text = `**📋 Clientes (${pageCountLabel(clients.length, response.total)})**\n\n`;
 
     clients.forEach((client, index) => {
       text += `**${index + 1}. ${client.name || 'N/A'}**\n`;
@@ -88,7 +88,7 @@ async function execute(args, { api, verbosity }) {
 
     const currentOffset = filters.offset || 1;
     const currentLimit = filters.limit || 20;
-    text += pagination({ offset: currentOffset, limit: currentLimit, count: clients.length, unit: 'clientes' }, v);
+    text += pagination({ offset: currentOffset, limit: currentLimit, count: clients.length, total: response.total, unit: 'clientes' }, v);
     const footerStr = footer(v);
     if (footerStr) text += `\n${footerStr}`;
     return textResponse(text);

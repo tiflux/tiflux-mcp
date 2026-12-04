@@ -32,6 +32,7 @@ const {
   resolveRequestorByName
 } = require('./updateTicketResolvers');
 const { buildSuccessText } = require('./updateTicketSummary');
+const { TICKET_BATCH_HINT } = require('../_shared/ticketLabels');
 
 const TRANSFER_ALLOWED_FIELDS = 'desk_id, stage_id, status_id, priority_id, services_catalogs_item_id, responsible_id';
 
@@ -50,7 +51,9 @@ const schema = {
 
 **SLA e ticket pai:** stopped (true pausa o SLA e exige stop_answer como motivo; false retoma, sem motivo) e ticket_reference_number (define o ticket pai; null desvincula).
 
-O resumo mostra o estado final devolvido pela API e avisa quando um campo enviado não foi aplicado.`,
+O resumo mostra o estado final devolvido pela API e avisa quando um campo enviado não foi aplicado.
+
+**Lote:** ${TICKET_BATCH_HINT}`,
   inputSchema: {
     type: 'object',
     properties: {

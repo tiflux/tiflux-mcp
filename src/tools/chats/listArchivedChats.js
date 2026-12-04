@@ -10,7 +10,7 @@ const { finishedAtFilterSchemaProperties } = require('../_shared/schemaProps');
 const { errorResponse } = require('../_shared/errors');
 const { commonChatListFilters, normalizeFinishedAtFilters } = require('../_shared/chatFilters');
 const { originLabel } = require('../_shared/chatFields');
-const { chatItemBody, defineChatListSlice } = require('../_shared/chatList');
+const { chatItemBody, defineChatListSlice, CHAT_LIST_COUNT_HINT } = require('../_shared/chatList');
 
 function formatChatItem(chat, index, verbosity) {
   const id = chat.id || 'N/A';
@@ -27,7 +27,9 @@ function formatChatItem(chat, index, verbosity) {
 
 module.exports = defineChatListSlice({
   name: 'list_archived_chats',
-  description: 'Listar chats arquivados (finalizados ou cancelados) com filtros opcionais. Exibe avaliação do atendimento e status de cancelamento.',
+  description: 'Listar chats arquivados (finalizados ou cancelados) com filtros opcionais. Exibe avaliação do atendimento e status de cancelamento. ' +
+    'Exemplo: "quantos chats cancelados em 2026" → canceled: true + período, uma chamada só, e cite o Total. ' +
+    'Aqui há dois critérios de período: created_at_* (chats abertos no período) ou finished_at_* (chats finalizados no período); os totais diferem, então diga qual usou. ' + CHAT_LIST_COUNT_HINT,
   extraProperties: {
     canceled: {
       type: 'boolean',
