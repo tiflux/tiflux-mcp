@@ -148,7 +148,7 @@ Qualquer cliente MCP funciona com o servidor hospedado:
 - **Comunicações internas e respostas**: criar, listar, editar e excluir comunicações internas e respostas de tickets, com anexos (até 10 arquivos de 25MB cada); registrar resposta em nome do cliente (`create_client_answer`, só Administrador)
 - **Apontamentos de horas**: criar e listar apontamentos de trabalho em tickets; listagem global por período com filtros server-side (`list_appointments_global`); relatório agregado de apoio N2 por técnico e mesa com totalizadores (`list_appointments_report`); pré-apontamentos (cronômetros em andamento) via `list_pre_appointments`. O detalhe de valorização mostra o aditivo do contrato (número, versão e modalidade).
 - **Chats (WhatsApp)**: listar caixa de entrada/meus/em atendimento/arquivados, ler o conteúdo/mensagens de um chat (`list_chat_messages`, incluindo a transcrição já existente dos áudios e, com `include_image_transcription`, a descrição das imagens já descritas pelo Agente de IA ou pela triagem — sem gerar texto novo nem consumir créditos; exige acesso aos recursos de IA do TiFlux), transferir e vincular chats, enviar mensagens, finalizar e cancelar atendimentos (`cancel_chat` — sem ticket nem item de catálogo); relatório de avaliações de atendimento (CSAT) com comparação de período (`get_chats_feedback_report`)
-- **Clientes**: CRUD completo — dados cadastrais, mesas e grupos técnicos vinculados, usuários do portal e permissões de e-mail
+- **Clientes**: CRUD completo — dados cadastrais, mesas e grupos técnicos vinculados, usuários do portal e permissões de e-mail; saúde da carteira com faixa por cliente (vermelho, amarelo, verde) e o motivo de cada faixa (`get_clients_health_report`)
 - **Usuários/Agentes** (admin): criar, consultar e atualizar agentes/atendentes — incluindo licenças, grupo técnico por nome e ativar/inativar (requer chave de administrador); atualizar o próprio perfil — nome, ramal e telefone (`update_my_profile`; troca de e-mail bloqueada no MCP)
 - **Solicitantes**: buscar, criar, atualizar, excluir (`delete_requestor`) e gerenciar solicitantes, com resolução automática de nome/e-mail ao abrir tickets
 - **Mesas e catálogo**: explorar mesas, estágios, prioridades e itens de catálogo sem sair do chat; criar mesas de serviço (`create_desk` — a API não exclui mesas)
@@ -1359,6 +1359,36 @@ Remove a contact from a client.
 **Parameters:**
 - `client_id` (number, required): Client ID
 - `id` (number, required): Contact ID to remove
+
+### get_clients_health_report
+Portfolio health: one band per client (`red`, `yellow`, `green`) and the signals behind it, computed by the API with fixed thresholds. Use for "which clients are at risk?", "how is my portfolio?", "who got worse?" or "who costs the most work for what they pay?". The model reads the band, it never recalculates it.
+
+**Signals:** ticket CSAT and chat CSAT in the period (1 to 5 average, at least 3 ratings), resolution SLA overdue now (open tickets), current contract cycle usage (only for the clients on the returned page) and revenue per hour (billed in the period ÷ appointment hours, compared to the portfolio median; only with the "view values" permission).
+**Band:** `red` if any signal is critical, `yellow` if any is in attention, `green` otherwise. A signal without enough data (`no_data`) does not weigh on the band.
+
+**Parameters:**
+- `start_date` (string, optional): Period start (YYYY-MM-DD). Default: 90 days before `end_date`
+- `end_date` (string, optional): Period end (YYYY-MM-DD). Default: today. Maximum period: 365 days
+- `client_ids` (string, optional): Comma-separated client IDs (max 15; duplicates removed). Client outside the user's scope → 403 `40302`
+- `sort` (string, optional): `risk` (default, worst first), `revenue_per_hour` (lowest first), `hours` (most first) or `csat` (lowest first)
+- `compare` (boolean, optional; `"true"`/`"false"` accepted): Adds the trend against the previous period with the same length ("Tendência" column: piorou, melhorou, igual). The trend compares only the signals with history (CSAT and revenue per hour) in both periods; never compare the current band with the previous one
+- `offset` (integer, optional): Page (default 1)
+- `limit` (integer, optional): Clients per page (default 50, max 50, same as the API). Values below 1 or above 50 return a validation error, not a silent clamp
+
+**Output:** compact table (client, band, trend with `compare`, signals in attention/critical with their numbers, hours, revenue per hour), with `compare` how many got worse in the whole portfolio (`totals.worsened`, when the API sends it), a "Critérios" line with the thresholds returned by the API, a note that contract usage is computed only for the page (`consumption_scope: page`) and, without the "view values" permission, a note that values are hidden.
+**`structuredContent`:** the result also carries the API JSON in `structuredContent` (alongside the text `content`), for programmatic consumers, with the shape declared in the tool's `outputSchema`. The fields `internal_costs`, `volume` and `signals.revenue_per_hour.billed` are dropped from it, but this is not a confidentiality guarantee: the billed amount can still be derived from `signals.revenue_per_hour.value × hours` (the text also shows Horas and Receita/h). Whether values are visible at all is decided by the API (`values_visible`, "view values" permission). If the API returns a payload outside the declared `outputSchema`, the result carries only the text (no `structuredContent`), so clients that validate it still get the answer. Missing numbers render as "—", never as 0. A 404 (the environment's API did not find the route, e.g. an outdated environment) says the report is unavailable and that retrying will not help.
+
+**Heavy report:** with a large portfolio, the default 90 days and `compare`, the API may take long. The tool makes a single attempt of up to 25 s (no retry, so it stays inside the 30 s server limit); on timeout it asks for a smaller cut (shorter period, `client_ids` or no `compare`) instead of "try again".
+
+**Permissions:** "Relatórios administrativos" + Licença Tickets. Non-admin users only see the clients they already see in TiFlux.
+
+**Example** ("who got worse in the last 90 days?"):
+```json
+{
+  "compare": true,
+  "sort": "risk"
+}
+```
 
 ### search_user
 Search for users by name to use as responsible in tickets.
@@ -5236,6 +5266,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /contracts/readjustments` - Readjustment board: contracts and groups whose current rider ends by the end of the month of `date` (required, `YYYY-MM-DD`), with the rider's values (`list_contract_readjustments`, new 2026-10-22). Filters `client_ids` (CSV) and `contract_type_id`; `offset`/`limit` ≤ 200; `X-Total-Items`. Requires **"Faturar serviços avulsos e contratos"** (role billing, organization-wide) + Tickets License.
 - `GET /contracts/{id}/usage` - Consumption and balance per billing cycle of an individual contract (`get_contract_usage`, new 2026-10-06). Up to 3 cycles, most recent first, up to an optional `base_date`. No group-level equivalent in the API v2. Requires "Visualizar contratos" (atendente) or "Visualizar contrato" (usuário-cliente) permission + Tickets License.
 - `GET /reports/feedbacks/chats` - Chats satisfaction/feedback report (`get_chats_feedback_report`). Returns `summary` (rating_average, chats_evaluated, chats_finished, clients_evaluated, answers_percentage); optional `chats_list` with `chats_list=true`. Requires administrator/reports permission (403 for non-admin). `responsible_ids` with several IDs returns one summed summary (no per-person grouping).
+- `GET /reports/clients/health` - Portfolio health report (`get_clients_health_report`). Params: `start_date`, `end_date` (default 90 days, max 365), `client_ids`, `sort` (`risk`|`revenue_per_hour`|`hours`|`csat`), `compare`, `offset`, `limit` (default 50, max 50). Returns `period`, `previous_period` (with `compare`), `values_visible`, `consumption_scope: "page"`, `criteria`, `totals` (with `worsened` for the whole portfolio when `compare`), `pagination` and `clients[]` with `band`, `previous_band`/`comparable_band`/`trend` (with `compare`), `signals` (`csat_tickets`, `csat_chats`, `sla_now`, `consumption`, `revenue_per_hour`, each with `status` and `reason` when `no_data`), `volume`, `hours`, `internal_costs`. Requires `administrative_reports` + tickets license (403 `40301`/`40304`).
 - `GET /reports/feedbacks/tickets` - Tickets satisfaction/feedback report (`get_tickets_feedback_report`). Same structure as chats; list items use `tickets_list=true`, `rating` (integer), `revised_in_time` (timestamp), `comments` (plural, may be `""`), `desk_id`/`desk_name`, `ticket_number`/`ticket_title` (the item `id` is the evaluation id, not the ticket number). Filters: `client_ids`, `responsible_ids`, `desk_ids` (`department_ids` → 400; desk without access → 403 `40302`). Requires administrator/reports permission (403 for non-admin). `responsible_ids` with several IDs returns one summed summary (no per-person grouping).
 - `GET /reports/billings/history` - Billing history report (`get_billings_history`). Returns paginated array of billing records with `billing_id`, `billing_date`, `client_id`, `client_name`, `due_date`, `nfe_number`, `paid`, `real_value`, `reversal`, `contracts[]` (`id`, `name`, `kind`). Filters: `billing_start_date`/`billing_end_date` (pair), `due_start_date`/`due_end_date` (pair), `client_id`, `nfe_number`, `ticket_number`, `contract_id`, `contract_group_id`, `_type` (billed|reversed|paid). Header `X-Total-Items` for total count. Requires "Faturar serviços avulsos e contratos" permission + Tickets license (403 code `40301` without permission, `40304` without license).
 - `GET /reports/billings/cycles` - Installments (cycles) of contracts and groups (`list_billing_cycles`). Paginated array with `id`, `billing_date`, `due_date`, `billing_id` (null = pending), `closing_cicle`, `only_surplus`, `contract` (`id`, `name`, `kind`), `contract_rider_id`, `contract_value`/`surplus_value` (null until billed). Filters: `contract_id`, `contract_group_id`, `client_id`, `billing_start_date`/`billing_end_date` (pair), `_type` (billed|pending). Header `X-Total-Items`. Same permission and license as the history (`40301`/`40304`).

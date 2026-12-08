@@ -20,6 +20,7 @@ const WRITE_UNCERTAIN_WARNING = 'A operação pode ter sido aplicada; confira o 
 
 /** Opcao de request sem retry (escritas nao idempotentes / exclusoes). */
 const NO_RETRY = Object.freeze({ maxRetries: 0 });
+const HEALTH_REPORT_REQUEST = Object.freeze({ timeout: 25000, maxRetries: 0 });
 
 /**
  * Anexa uma lista CSV de ids a `params`, com dedup + cap de 15 itens (contrato da
@@ -3073,6 +3074,30 @@ class TiFluxAPI {
     if (filters.client_ids != null) params.append('client_ids', filters.client_ids);
 
     return await this.makeRequest(`/reports/feedbacks/tickets?${params.toString()}`);
+  }
+
+  /**
+   * Saúde da carteira de clientes.
+   * GET /reports/clients/health
+   *
+   * Só transporte: query params → makeRequest (guardrail BE-003).
+   *
+   * @param {object} filters - { start_date?, end_date?, client_ids?, offset?, limit?, sort?, compare? }
+   * @returns {Promise<{data, status}|{error, status}>}
+   */
+  async getClientsHealthReport(filters = {}) {
+    const params = new URLSearchParams();
+
+    for (const key of ['start_date', 'end_date', 'client_ids', 'offset', 'limit', 'sort']) {
+      if (filters[key] != null) params.append(key, filters[key]);
+    }
+    if (filters.compare != null) params.append('compare', filters.compare ? 'true' : 'false');
+
+    const query = params.toString();
+    const suffix = query ? '?' + query : '';
+    // Relatorio pesado (compare dobra o periodo calculado): uma tentativa so, ate 25s. O padrao (15s +
+    // retry em timeout) somava 30s e estourava a Lambda (Timeout: 30), que devolvia 500 sem mensagem.
+    return await this.makeRequest(`/reports/clients/health${suffix}`, 'GET', null, {}, HEALTH_REPORT_REQUEST);
   }
 
   // ---------------------------------------------------------------------------
