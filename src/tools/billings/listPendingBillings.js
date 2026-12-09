@@ -32,8 +32,16 @@ const { pageBeyondEndMessage, discountCell } = require('../_shared/contractShare
 const { modalityLabelByCode, periodLabelByMonths } = require('../_shared/contractModality');
 const {
   billingApiErrorResponse, rejectContractAndGroup, contractRefCell,
-  effectivePage, pageStartIndex, renderBillingList
+  effectivePage, pageStartIndex, renderBillingList, CLIENT_LOOKUP_BEFORE_REPORT
 } = require('../_shared/billingShared');
+
+const PENDING_TIMEOUT = Object.freeze({
+  title: '**❌ Os faturamentos pendentes demoraram demais para este recorte**',
+  hint:
+    'Repetir o mesmo pedido não ajuda. Diminua o recorte: use `limit` menor (ex.: 50); filtre por ' +
+    '`client_id`/`client_name`, `contract_id` ou `contract_group_id`; ou use uma `date` mais antiga ' +
+    '(a lista traz as parcelas até `date`: uma data anterior traz menos parcelas).'
+});
 
 const DATE_TYPES = ['base', 'due'];
 
@@ -235,7 +243,7 @@ async function execute(args, { api, verbosity: ctxVerbosity, verbosityExplicit }
 
   let resolvedClientId = client_id;
   if (client_name && !client_id) {
-    const resolved = await resolveClientName(api, client_name);
+    const resolved = await resolveClientName(api, client_name, CLIENT_LOOKUP_BEFORE_REPORT);
     if (resolved.error) return resolved.response;
     resolvedClientId = resolved.clientId;
   }
@@ -251,7 +259,7 @@ async function execute(args, { api, verbosity: ctxVerbosity, verbosityExplicit }
     if (offset !== undefined) filters.offset = offset;
 
     const response = await api.getPendingBillings(filters);
-    if (response.error) return billingApiErrorResponse('buscar faturamentos pendentes', response);
+    if (response.error) return billingApiErrorResponse('buscar faturamentos pendentes', response, PENDING_TIMEOUT);
 
     const pendings = response.data || [];
     const { verbosity, notice } = listVerbosity({ verbosity: ctxVerbosity, verbosityExplicit }, pendings.length);

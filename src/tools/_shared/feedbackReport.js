@@ -170,6 +170,32 @@ function mainErrorHint(response, baseFilters) {
   return '*Este relatório requer permissão de administrador/relatórios. Verifique as permissões da sua API key.*';
 }
 
+// Dica do TIMEOUT (uma tentativa de até 50s, sem retry): timeout é custo do cálculo
+// para o recorte, não falha transitória — pede um recorte menor com os filtros da
+// própria entidade (cfg.filterKeys), nunca "tente novamente em instantes". O custo é o
+// resumo agregado do período filtrado (api_rails): só período e filtros o reduzem —
+// a lista (include_list/limit) é paginada e não muda o custo, por isso não entra aqui.
+function timeoutHint(cfg) {
+  const filters = (cfg.filterKeys || ['responsible_ids']).map((key) => `\`${key}\``).join(', ');
+  return '*Repetir o mesmo pedido não ajuda. Diminua o recorte: use um período mais curto ' +
+    `(ex.: 30 dias) ou filtre por ${filters}.*`;
+}
+
+// Erro de uma das 2 chamadas do relatório (período principal ou de comparação).
+// Mantém as linhas `**Código:**`/`**Mensagem:**` (o Prisma lê o código por regex).
+function periodErrorResponse(response, periodLabel, labelLower, hint, cfg) {
+  const isTimeout = response.status === 'TIMEOUT';
+  const title = isTimeout
+    ? `**❌ O relatório de avaliações de ${labelLower} demorou demais (${periodLabel})**`
+    : `**❌ Erro ao buscar relatório de avaliações de ${labelLower} (${periodLabel})**`;
+  return errorResponse(
+    `${title}\n\n` +
+    `**Código:** ${response.status}\n` +
+    `**Mensagem:** ${response.error}\n\n` +
+    `${isTimeout ? timeoutHint(cfg) : hint}`
+  );
+}
+
 function metricRow(metric, curr, prev) {
   const currDisplay = curr ?? '—';
   const prevDisplay = prev ?? '—';
@@ -284,7 +310,7 @@ async function runFeedbackReport(args, ctx, cfg) {
       if (ids) baseFilters[key] = ids;
     }
 
-    // --- Chamada 1: período principal ---
+    // --- Chamadas: período principal + período de comparação ---
     const mainFilters = {
       ...baseFilters,
       start_date,
@@ -295,38 +321,54 @@ async function runFeedbackReport(args, ctx, cfg) {
         limit: Math.min(Math.max(1, Number.parseInt(limit, 10) || 20), 200)
       } : {})
     };
-
-    const mainResponse = await cfg.apiMethod(api, mainFilters);
-
-    if (mainResponse.error) {
-      return errorResponse(
-        `**❌ Erro ao buscar relatório de avaliações de ${labelLower} (período principal)**\n\n` +
-        `**Código:** ${mainResponse.status}\n` +
-        `**Mensagem:** ${mainResponse.error}\n\n` +
-        `${mainErrorHint(mainResponse, baseFilters)}`
-      );
-    }
-
-    const mainData = mainResponse.data || {};
-    const mainSummary = mainData.summary || mainData || {};
-
-    // --- Chamada 2: período de comparação ---
     const compareFilters = {
       ...baseFilters,
       start_date: compareStart,
       end_date: compareEnd
     };
 
-    const compareResponse = await cfg.apiMethod(api, compareFilters);
+    // As 2 chamadas são independentes (o período de comparação já foi calculado
+    // localmente) e saem juntas: cada relatório tem 1 tentativa de até 50s, e em
+    // série o pior caso (100s) passaria dos 65s da Lambda. Precedência de erro
+    // preservada: o principal primeiro, depois o de comparação. Se a principal
+    // falhar, a comparação é CANCELADA (AbortSignal) e aguardada até assentar antes
+    // de devolver o erro: nada fica pendente para a próxima invocação da Lambda (log
+    // no contexto de outro request) nem segue pesando no api_rails. Exceção da
+    // comparação vira erro da comparação com mensagem genérica (o detail vai só ao log).
+    const compareController = new AbortController();
+    const comparePromise = Promise.resolve()
+      .then(() => cfg.apiMethod(api, compareFilters, { signal: compareController.signal }))
+      .catch((err) => {
+        logger?.error?.(`get_${labelLower}_feedback_report: falha no período de comparação`, { message: err?.message });
+        return { error: 'Falha inesperada ao consultar a API.', status: 'INTERNAL_ERROR' };
+      });
+    const abortCompare = async () => {
+      compareController.abort();
+      await comparePromise;
+    };
 
+    let mainResponse;
+    try {
+      mainResponse = await cfg.apiMethod(api, mainFilters);
+    } catch (err) {
+      await abortCompare();
+      throw err;
+    }
+
+    if (mainResponse.error) {
+      await abortCompare();
+      return periodErrorResponse(mainResponse, 'período principal', labelLower, mainErrorHint(mainResponse, baseFilters), cfg);
+    }
+
+    const mainData = mainResponse.data || {};
+    const mainSummary = mainData.summary || mainData || {};
+
+    const compareResponse = await comparePromise;
     if (compareResponse.error) {
-      const is403 = compareResponse.status === 403;
-      return errorResponse(
-        `**❌ Erro ao buscar relatório de avaliações de ${labelLower} (período de comparação)**\n\n` +
-        `**Código:** ${compareResponse.status}\n` +
-        `**Mensagem:** ${compareResponse.error}\n\n` +
-        `${is403 ? '*Este relatório requer permissão de administrador/relatórios.*' : '*Verifique os filtros e o intervalo de datas do período de comparação.*'}`
-      );
+      const compareHint = compareResponse.status === 403
+        ? '*Este relatório requer permissão de administrador/relatórios.*'
+        : '*Verifique os filtros e o intervalo de datas do período de comparação.*';
+      return periodErrorResponse(compareResponse, 'período de comparação', labelLower, compareHint, cfg);
     }
 
     const compareData = compareResponse.data || {};

@@ -146,7 +146,7 @@ async function execute(args, ctx) {
   return runFeedbackReport(args, ctx, {
     entityLabel: 'Tickets',
     entitySingular: 'ticket',
-    apiMethod: (api, filters) => api.getTicketsFeedbackReport(filters),
+    apiMethod: (api, filters, ...requestOptions) => api.getTicketsFeedbackReport(filters, ...requestOptions),
     filterKeys: FEEDBACK_FILTER_KEYS.tickets,
     // Cliente com schema antigo em cache ainda pode mandar estes filtros: recusa
     // local em vez de ignorar e devolver a org inteira (H4).

@@ -11,16 +11,34 @@
 
 const crypto = require('node:crypto');
 const HttpClient = require('../infrastructure/http/HttpClient');
-const { APIError, TimeoutError, NetworkError } = require('../utils/errors');
+const { APIError, TimeoutError, NetworkError, AbortedError } = require('../utils/errors');
 const ClientFingerprint = require('../telemetry/ClientFingerprint');
 const { MAX_BASE64_BYTES_25MB } = require('../tools/_shared/fileValidation');
 
 const DEFAULT_TIMEOUT_MS = 15000;
+/**
+ * Orcamento total das retentativas de toda chamada (Server e SDK): nova tentativa so comeca se
+ * (decorrido + backoff + timeout da tentativa) couber em 28s. Mantem as chamadas comuns abaixo
+ * dos 30s de antes do Timeout: 65 da Lambda — sem isso, num incidente de API lenta um GET ficaria
+ * ate ~60s retentando timeouts de 15s, dobrando a concorrencia (pico real 17 de 30 reservadas em
+ * 2026-12-07) e levando a throttling. Falhas rapidas (429/5xx/rede) seguem retentando; uma tentativa
+ * isolada nunca e encurtada (upload/escrita sem retry inalterados). Relatorios usam
+ * HEAVY_REPORT_REQUEST (sem retry), entao so eles usam a folga ate 65s.
+ */
+const COMMON_RETRY_BUDGET_MS = 28000;
 const WRITE_UNCERTAIN_WARNING = 'A operação pode ter sido aplicada; confira o estado antes de repetir.';
 
 /** Opcao de request sem retry (escritas nao idempotentes / exclusoes). */
 const NO_RETRY = Object.freeze({ maxRetries: 0 });
-const HEALTH_REPORT_REQUEST = Object.freeze({ timeout: 25000, maxRetries: 0 });
+/**
+ * Opcao de request dos relatorios (GET /reports/*): uma tentativa so, ate 50s. Timeout num relatorio e
+ * custo do calculo para aquele recorte, nao falha transitoria — repetir so multiplica a carga no
+ * api_rails e consome o prazo da Lambda (Timeout: 65). 50s deixa ~10s de margem para o cliente MCP que
+ * espera 60s por tool (resolver de nome, cold start e formatacao cabem antes dele desistir) e fica abaixo
+ * do provavel idle timeout de 60s do ALB na frente da API. `hardTimeout`: os 50s sao prazo total, nao so
+ * ociosidade do socket (uma resposta que chega aos poucos nao estica a requisicao alem do teto).
+ */
+const HEAVY_REPORT_REQUEST = Object.freeze({ timeout: 50000, hardTimeout: true, maxRetries: 0 });
 
 /**
  * Anexa uma lista CSV de ids a `params`, com dedup + cap de 15 itens (contrato da
@@ -170,6 +188,12 @@ class TiFluxAPI {
    * os handlers MCP consomem. Preserva semantica do codigo antigo.
    */
   _convertErrorToResponse(error, endpoint, method, timeoutMs = DEFAULT_TIMEOUT_MS) {
+    // Cancelada pelo chamador (AbortSignal): desfecho esperado, nao falha da API.
+    if (error instanceof AbortedError) {
+      this.logger.debug('TiFlux API request aborted', { endpoint, method });
+      return { error: 'Requisição cancelada', status: 'ABORTED' };
+    }
+
     if (error instanceof TimeoutError) {
       this.logger.error('TiFlux API request timeout', {
         endpoint, method, timeoutMs, error: error.message
@@ -273,6 +297,7 @@ class TiFluxAPI {
         headers: requestHeaders,
         data,
         timeout: DEFAULT_TIMEOUT_MS,
+        retryBudgetMs: COMMON_RETRY_BUDGET_MS,
         retryCondition: this._retryConditionForMethod(method),
         ...requestOptions
       });
@@ -305,10 +330,13 @@ class TiFluxAPI {
 
   /**
    * Busca clientes por nome
+   * @param {string} [clientName]
+   * @param {object} [requestOptions] - repassado ao HttpClient (ex.: orcamento curto do
+   *   resolver antes de um relatorio pesado: `{ timeout, maxRetries }`)
    */
-  async searchClients(clientName = '') {
+  async searchClients(clientName = '', requestOptions = {}) {
     const nameParam = clientName ? `&name=${encodeURIComponent(clientName)}` : '';
-    return await this.makeRequest(`/clients?active=true${nameParam}`);
+    return await this.makeRequest(`/clients?active=true${nameParam}`, 'GET', null, {}, requestOptions);
   }
 
   /**
@@ -1050,7 +1078,9 @@ class TiFluxAPI {
     if (filters.contract_group_id != null) params.append('contract_group_id', filters.contract_group_id);
     if (filters._type != null) params.append('_type', filters._type);
 
-    return this._withTotalItems(await this.makeRequest(`/reports/billings/history?${params.toString()}`));
+    return this._withTotalItems(
+      await this.makeRequest(`/reports/billings/history?${params.toString()}`, 'GET', null, {}, HEAVY_REPORT_REQUEST)
+    );
   }
 
   /**
@@ -1067,7 +1097,9 @@ class TiFluxAPI {
     for (const key of ['contract_id', 'contract_group_id', 'client_id', 'billing_start_date', 'billing_end_date', '_type']) {
       if (filters[key] != null) params.append(key, filters[key]);
     }
-    return this._withTotalItems(await this.makeRequest(`/reports/billings/cycles?${params.toString()}`));
+    return this._withTotalItems(
+      await this.makeRequest(`/reports/billings/cycles?${params.toString()}`, 'GET', null, {}, HEAVY_REPORT_REQUEST)
+    );
   }
 
   /**
@@ -1084,7 +1116,9 @@ class TiFluxAPI {
     for (const key of ['date', 'date_type', 'client_id', 'contract_id', 'contract_group_id']) {
       if (filters[key] != null) params.append(key, filters[key]);
     }
-    return this._withTotalItems(await this.makeRequest(`/reports/billings/pending?${params.toString()}`));
+    return this._withTotalItems(
+      await this.makeRequest(`/reports/billings/pending?${params.toString()}`, 'GET', null, {}, HEAVY_REPORT_REQUEST)
+    );
   }
 
   /** limit/offset clampados (limit 1..200, offset >= 1) dos relatorios de faturamento. */
@@ -3032,9 +3066,10 @@ class TiFluxAPI {
    *
    * @param {object} filters - { start_date, end_date, chats_list?, offset?, limit?,
    *                             responsible_ids?, department_ids?, technical_group_ids? }
+   * @param {object} [requestOptions] - transporte extra (ex.: `{ signal }` para cancelar)
    * @returns {Promise<{data, status}|{error, status}>}
    */
-  async getChatsFeedbackReport(filters = {}) {
+  async getChatsFeedbackReport(filters = {}, requestOptions = {}) {
     const params = new URLSearchParams();
 
     if (filters.start_date != null) params.append('start_date', filters.start_date);
@@ -3046,7 +3081,7 @@ class TiFluxAPI {
     if (filters.department_ids != null) params.append('department_ids', filters.department_ids);
     if (filters.technical_group_ids != null) params.append('technical_group_ids', filters.technical_group_ids);
 
-    return await this.makeRequest(`/reports/feedbacks/chats?${params.toString()}`);
+    return await this.makeRequest(`/reports/feedbacks/chats?${params.toString()}`, 'GET', null, {}, { ...HEAVY_REPORT_REQUEST, ...requestOptions });
   }
 
   /**
@@ -3059,9 +3094,10 @@ class TiFluxAPI {
    * @param {object} filters - { start_date, end_date, tickets_list?, offset?, limit?,
    *                             responsible_ids?, desk_ids?, client_ids? }
    *   (department_ids/technical_group_ids sao de chats: a API de tickets da 400)
+   * @param {object} [requestOptions] - transporte extra (ex.: `{ signal }` para cancelar)
    * @returns {Promise<{data, status}|{error, status}>}
    */
-  async getTicketsFeedbackReport(filters = {}) {
+  async getTicketsFeedbackReport(filters = {}, requestOptions = {}) {
     const params = new URLSearchParams();
 
     if (filters.start_date != null) params.append('start_date', filters.start_date);
@@ -3073,7 +3109,7 @@ class TiFluxAPI {
     if (filters.desk_ids != null) params.append('desk_ids', filters.desk_ids);
     if (filters.client_ids != null) params.append('client_ids', filters.client_ids);
 
-    return await this.makeRequest(`/reports/feedbacks/tickets?${params.toString()}`);
+    return await this.makeRequest(`/reports/feedbacks/tickets?${params.toString()}`, 'GET', null, {}, { ...HEAVY_REPORT_REQUEST, ...requestOptions });
   }
 
   /**
@@ -3095,9 +3131,9 @@ class TiFluxAPI {
 
     const query = params.toString();
     const suffix = query ? '?' + query : '';
-    // Relatorio pesado (compare dobra o periodo calculado): uma tentativa so, ate 25s. O padrao (15s +
-    // retry em timeout) somava 30s e estourava a Lambda (Timeout: 30), que devolvia 500 sem mensagem.
-    return await this.makeRequest(`/reports/clients/health${suffix}`, 'GET', null, {}, HEALTH_REPORT_REQUEST);
+    // Relatorio pesado (compare dobra o periodo calculado): uma tentativa so, ate 50s (HEAVY_REPORT_REQUEST),
+    // dentro dos 65s da Lambda. O padrao (15s + retry em timeout) estourava o prazo da funcao.
+    return await this.makeRequest(`/reports/clients/health${suffix}`, 'GET', null, {}, HEAVY_REPORT_REQUEST);
   }
 
   // ---------------------------------------------------------------------------

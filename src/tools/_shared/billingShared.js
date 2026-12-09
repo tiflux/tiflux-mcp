@@ -18,15 +18,36 @@ const BILLING_PERMISSION_TAIL =
   '*Esta rota exige a permissão "Faturar serviços avulsos e contratos" e licença de Tickets. Verifique suas permissões com o administrador.*';
 
 /**
+ * Orcamento da busca de `client_name` quando ela vem ANTES de um relatorio de faturamento
+ * (1 tentativa de ate 50s): uma tentativa de ate 10s (prazo total), sem retry. Com o padrao
+ * (15s + 3 retries) a busca sozinha podia consumir o prazo da Lambda antes do relatorio.
+ */
+const CLIENT_LOOKUP_BEFORE_REPORT = Object.freeze({ timeout: 10000, hardTimeout: true, maxRetries: 0 });
+
+const DEFAULT_TIMEOUT_TITLE = '**❌ O relatório de faturamentos demorou demais para este recorte**';
+const DEFAULT_TIMEOUT_HINT =
+  'Repetir o mesmo pedido não ajuda: diminua o recorte (período, cliente, contrato ou `limit`) e peça de novo.';
+
+/**
  * Erro da API nos relatorios de faturamento (`response.error` presente).
  * 401 chave invalida; 403 `40304` licenca Tickets (texto compartilhado com contratos);
  * 403 (`40301` ou sem codigo) permissao de faturamento; 422 com `detail.<param>`;
+ * `TIMEOUT` (uma tentativa de ate 50s, sem retry — custo do calculo para o recorte) → titulo
+ * "demorou demais" + dica de recorte menor do slice (nunca "tente novamente em instantes");
  * demais status → generico. As linhas `**Código:**`/`**Mensagem:**` sao mantidas.
  *
  * @param {string} title - sufixo do titulo generico (ex: "buscar histórico de faturamentos")
  * @param {{status: number|string, error: string}} response
+ * @param {{title?: string, hint?: string}} [timeout] - titulo e dica do TIMEOUT (cada slice passa os seus)
  */
-function billingApiErrorResponse(title, response) {
+function billingApiErrorResponse(title, response, timeout = {}) {
+  if (response.status === 'TIMEOUT') {
+    return apiFailureResponse(
+      timeout.title || DEFAULT_TIMEOUT_TITLE,
+      response,
+      `*${timeout.hint || DEFAULT_TIMEOUT_HINT}*`
+    );
+  }
   const status = Number(response.status);
   if (status === 403) {
     if (extractApiErrorCode(response) === 40304) return contractsLicenseErrorResponse();
@@ -150,5 +171,6 @@ module.exports = {
   requireDatePair,
   rejectContractAndGroup,
   contractRefCell,
-  MEMBER_OF_GROUP_HINT
+  MEMBER_OF_GROUP_HINT,
+  CLIENT_LOOKUP_BEFORE_REPORT
 };

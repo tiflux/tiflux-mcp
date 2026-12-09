@@ -24,18 +24,26 @@ const { errorResponse } = require('./errors');
  *
  * @param {object} api - instancia de TiFluxAPI
  * @param {string} clientName - nome (parcial ou exato) do cliente
+ * @param {object} [requestOptions] - transporte da busca (ex.: orcamento curto antes de um
+ *   relatorio pesado). Sem ele, a busca usa o padrao do TiFluxAPI.
  * @returns {Promise<{error: boolean, clientId?: number, client?: object, response?: object}>}
  */
-async function resolveClientName(api, clientName) {
-  const clientSearchResponse = await api.searchClients(clientName);
+async function resolveClientName(api, clientName, requestOptions) {
+  const clientSearchResponse = requestOptions
+    ? await api.searchClients(clientName, requestOptions)
+    : await api.searchClients(clientName);
 
   if (clientSearchResponse.error) {
+    // Timeout: o nome nao esta errado, a busca e que nao respondeu a tempo — pedir o ID.
+    const hint = clientSearchResponse.status === 'TIMEOUT'
+      ? '*A busca do cliente pelo nome demorou demais. Informe client_id diretamente (search_client devolve o ID).*'
+      : '*Verifique se o nome do cliente está correto ou use client_id diretamente.*';
     return {
       error: true,
       response: errorResponse(
         `**❌ Erro ao buscar cliente "${clientName}"**\n\n` +
         `**Erro:** ${clientSearchResponse.error}\n\n` +
-        `*Verifique se o nome do cliente está correto ou use client_id diretamente.*`
+        hint
       )
     };
   }

@@ -27,8 +27,16 @@ const { escapeCell } = require('../_shared/markdown');
 const { pageBeyondEndMessage } = require('../_shared/contractShared');
 const {
   billingApiErrorResponse, requireDatePair, rejectContractAndGroup, contractRefCell,
-  effectivePage, renderBillingList, MEMBER_OF_GROUP_HINT
+  effectivePage, renderBillingList, MEMBER_OF_GROUP_HINT, CLIENT_LOOKUP_BEFORE_REPORT
 } = require('../_shared/billingShared');
+
+const CYCLES_TIMEOUT = Object.freeze({
+  title: '**❌ As parcelas de faturamento demoraram demais para este recorte**',
+  hint:
+    'Repetir o mesmo pedido não ajuda. Diminua o recorte: filtre por `contract_id`, `contract_group_id` ou ' +
+    '`client_id`/`client_name`; use um período mais curto em `billing_start_date`/`billing_end_date` ' +
+    '(ex.: 30 dias); ou use `limit` menor (ex.: 50).'
+});
 
 const schema = {
   name: 'list_billing_cycles',
@@ -177,7 +185,7 @@ async function execute(args, { api, verbosity: ctxVerbosity, verbosityExplicit }
 
   let resolvedClientId = client_id;
   if (client_name && !client_id) {
-    const resolved = await resolveClientName(api, client_name);
+    const resolved = await resolveClientName(api, client_name, CLIENT_LOOKUP_BEFORE_REPORT);
     if (resolved.error) return resolved.response;
     resolvedClientId = resolved.clientId;
   }
@@ -195,7 +203,7 @@ async function execute(args, { api, verbosity: ctxVerbosity, verbosityExplicit }
     if (offset !== undefined) filters.offset = offset;
 
     const response = await api.getBillingCycles(filters);
-    if (response.error) return billingApiErrorResponse('buscar ciclos de faturamento', response);
+    if (response.error) return billingApiErrorResponse('buscar ciclos de faturamento', response, CYCLES_TIMEOUT);
 
     const cycles = response.data || [];
     const { verbosity, notice } = listVerbosity({ verbosity: ctxVerbosity, verbosityExplicit }, cycles.length);

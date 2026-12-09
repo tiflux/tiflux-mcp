@@ -193,6 +193,16 @@ class TimeoutError extends TiFluxError {
 }
 
 /**
+ * Requisição cancelada pelo chamador (AbortSignal). Não é falha da API nem da rede:
+ * nunca entra em retry.
+ */
+class AbortedError extends TiFluxError {
+  constructor(message = 'Request aborted') {
+    super(message, 'ABORTED', 499);
+  }
+}
+
+/**
  * Erro de rede (DNS, ECONNREFUSED, ECONNRESET, etc.)
  */
 class NetworkError extends TiFluxError {
@@ -359,6 +369,7 @@ module.exports = {
   ConfigError,
   APIError,
   TimeoutError,
+  AbortedError,
   NetworkError,
   ConnectionError,
   RateLimitError,

@@ -2,14 +2,18 @@ const https = require('https');
 const http = require('http');
 const { URL } = require('url');
 const FormData = require('form-data');
-const { APIError, TimeoutError, NetworkError } = require('../../utils/errors');
+const { APIError, TimeoutError, NetworkError, AbortedError } = require('../../utils/errors');
 
 /**
  * HttpClient robusto com retry, timeout, interceptors e suporte a multipart
  *
  * Features:
  * - Retry automático com backoff exponencial
- * - Timeout configurável por requisição
+ * - Timeout configurável por requisição (`timeout` = ociosidade do socket; com
+ *   `hardTimeout: true` vira também prazo total da requisição)
+ * - Cancelamento por `signal` (AbortSignal) — rejeita com AbortedError, sem retry
+ * - Orçamento de retentativas (`retryBudgetMs`, opt-in): não inicia nova tentativa se
+ *   (decorrido desde a 1a + backoff + timeout da tentativa) passar do orçamento
  * - Request/Response interceptors
  * - Suporte completo a multipart/form-data
  * - Headers customizáveis
@@ -116,9 +120,12 @@ class HttpClient {
 
     let lastError;
     const maxRetries = options.maxRetries ?? this.config.maxRetries;
+    const startedAt = this._now();
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
+        if (options.signal?.aborted) throw new AbortedError('Request aborted');
+
         this.logger.debug?.(`HTTP Request attempt ${attempt + 1}/${maxRetries + 1}`, {
           requestId,
           method: options.method,
@@ -142,14 +149,26 @@ class HttpClient {
       } catch (error) {
         lastError = error;
 
-        // Não tenta retry se não deve
+        // Não tenta retry se não deve (cancelamento pelo chamador nunca retenta)
         const retryCondition = options.retryCondition ?? this.config.retryCondition;
-        if (attempt >= maxRetries || !retryCondition(error, attempt)) {
+        if (attempt >= maxRetries || error instanceof AbortedError || !retryCondition(error, attempt)) {
           break;
         }
 
         // Calcula delay para próxima tentativa
         const retryDelay = this._calculateRetryDelay(attempt, options);
+
+        if (this._exceedsRetryBudget(startedAt, retryDelay, options)) {
+          this.logger.warn?.('HTTP Request retry skipped: retry budget exhausted', {
+            requestId,
+            method: options.method,
+            url: options.url,
+            attempt: attempt + 1,
+            error: error.message,
+            elapsedMs: this._now() - startedAt
+          });
+          break;
+        }
 
         this.logger.warn?.(`HTTP Request failed, retrying in ${retryDelay}ms`, {
           requestId,
@@ -229,7 +248,24 @@ class HttpClient {
       }
     }
 
-    return new Promise((resolve, reject) => {
+    return new Promise((resolvePromise, rejectPromise) => {
+      const { signal, hardTimeout } = processedOptions;
+      let deadlineTimer = null;
+      let onAbort = null;
+      // Limpa o prazo total e o listener do signal em qualquer desfecho: nada fica
+      // pendurado depois que a requisição termina (Lambda congela o container).
+      const cleanup = () => {
+        if (deadlineTimer) clearTimeout(deadlineTimer);
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+      };
+      const resolve = (value) => { cleanup(); resolvePromise(value); };
+      const reject = (error) => { cleanup(); rejectPromise(error); };
+
+      if (signal?.aborted) {
+        reject(new AbortedError('Request aborted'));
+        return;
+      }
+
       const request = httpModule.request(requestOptions, async (response) => {
         try {
           const rawBuffer = await this._collectResponseData(response, { raw: true });
@@ -301,6 +337,24 @@ class HttpClient {
         reject(new TimeoutError(`Request timeout after ${requestOptions.timeout}ms`));
       });
 
+      // O `timeout` do http.request é por ociosidade do socket: uma resposta que chega
+      // aos poucos reinicia o relógio. Com `hardTimeout`, o mesmo valor também é o prazo
+      // total (opt-in: uploads grandes continuam só com o timeout de ociosidade).
+      if (hardTimeout && requestOptions.timeout > 0) {
+        deadlineTimer = setTimeout(() => {
+          request.destroy();
+          reject(new TimeoutError(`Request timeout after ${requestOptions.timeout}ms`));
+        }, requestOptions.timeout);
+      }
+
+      if (signal) {
+        onAbort = () => {
+          request.destroy();
+          reject(new AbortedError('Request aborted'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
       // Envia body se existir
       if (requestBody) {
         if (requestBody instanceof FormData) {
@@ -365,6 +419,24 @@ class HttpClient {
     const multiplier = options.retryMultiplier ?? this.config.retryMultiplier;
 
     return Math.min(baseDelay * Math.pow(multiplier, attempt), 30000); // Max 30s
+  }
+
+  /**
+   * Orçamento total de retentativas (`retryBudgetMs`, por request ou config). Nova
+   * tentativa só começa se, no pior caso (backoff + timeout inteiro da tentativa),
+   * terminar dentro do orçamento contado desde a 1a tentativa. Falha rápida
+   * (429/5xx/rede) cabe e retenta; timeout repetido não. Nunca encurta uma
+   * tentativa em curso. Sem orçamento (null/undefined/<= 0) → comportamento antigo.
+   */
+  _exceedsRetryBudget(startedAt, retryDelay, options) {
+    const budget = options.retryBudgetMs ?? this.config.retryBudgetMs;
+    if (typeof budget !== 'number' || budget <= 0) return false;
+    const attemptTimeout = options.timeout ?? this.config.timeout;
+    return this._now() - startedAt + retryDelay + attemptTimeout > budget;
+  }
+
+  _now() {
+    return Date.now();
   }
 
   /**

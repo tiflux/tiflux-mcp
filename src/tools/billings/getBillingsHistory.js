@@ -37,12 +37,23 @@
 
 const { textResponse } = require('../_shared/response');
 const { withValidationResponse, toolErrorResponse } = require('../_shared/errors');
-const { billingApiErrorResponse, requireDatePair, rejectContractAndGroup, contractRefCell, effectivePage } = require('../_shared/billingShared');
+const {
+  billingApiErrorResponse, requireDatePair, rejectContractAndGroup, contractRefCell, effectivePage,
+  CLIENT_LOOKUP_BEFORE_REPORT
+} = require('../_shared/billingShared');
 const { pageBeyondEndMessage } = require('../_shared/contractShared');
 const { footer, pagination, currencyBRL, money, row, appendWithinBudget, cutCountLabel, listVerbosity, RESPONSE_ITEM_BUDGET } = require('../_shared/format');
 const { paginationSchemaProperties } = require('../_shared/schemaProps');
 const { resolveClientName } = require('../_shared/clientResolver');
 const { escapeCell } = require('../_shared/markdown');
+
+const HISTORY_TIMEOUT = Object.freeze({
+  title: '**❌ O histórico de faturamentos demorou demais para este recorte**',
+  hint:
+    'Repetir o mesmo pedido não ajuda. Diminua o recorte: use um período mais curto em ' +
+    '`billing_start_date`/`billing_end_date` (ou `due_start_date`/`due_end_date`), ex.: 30 dias; filtre por ' +
+    '`client_id`/`client_name`, `contract_id` ou `contract_group_id`; ou use `limit` menor (ex.: 50).'
+});
 
 const MAX_CONTRACTS_IN_CELL = 3;
 
@@ -279,7 +290,7 @@ async function execute(args, { api, verbosity: ctxVerbosity, verbosityExplicit }
   // Resolver client_name → client_id (so quando veio nome sem ID)
   let resolvedClientId = client_id;
   if (client_name && !client_id) {
-    const resolved = await resolveClientName(api, client_name);
+    const resolved = await resolveClientName(api, client_name, CLIENT_LOOKUP_BEFORE_REPORT);
     if (resolved.error) return resolved.response;
     resolvedClientId = resolved.clientId;
   }
@@ -299,7 +310,7 @@ async function execute(args, { api, verbosity: ctxVerbosity, verbosityExplicit }
 
     const response = await api.getBillingsHistory(filters);
 
-    if (response.error) return billingApiErrorResponse('buscar histórico de faturamentos', response);
+    if (response.error) return billingApiErrorResponse('buscar histórico de faturamentos', response, HISTORY_TIMEOUT);
 
     const billings = response.data || [];
     // F4: sem verbosidade explicita e com > 50 itens na pagina, sai em compact (com aviso).

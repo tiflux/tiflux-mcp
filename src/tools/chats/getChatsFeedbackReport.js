@@ -125,7 +125,7 @@ async function execute(args, ctx) {
   return runFeedbackReport(args, ctx, {
     entityLabel: 'Chats',
     entitySingular: 'chat',
-    apiMethod: (api, filters) => api.getChatsFeedbackReport(filters),
+    apiMethod: (api, filters, ...requestOptions) => api.getChatsFeedbackReport(filters, ...requestOptions),
     filterKeys: FEEDBACK_FILTER_KEYS.chats,
     listParamKey: 'chats_list',
     listDataKey: 'chats_list',

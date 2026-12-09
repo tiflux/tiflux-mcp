@@ -321,6 +321,21 @@ Exemplo de erro da API com dica (mesa que exige prioridade):
   (com erro de rede: `Erro de conexão: … A operação pode ter sido aplicada; …`). Antes, a escrita repetia
   depois do timeout e podia devolver erro (`422 já cancelado`) para uma operação que tinha dado certo.
 - Contratos e `merge_ticket` continuam sem nenhuma repetição automática, nem em `429` (ver `update_contract`).
+- **Orçamento de 28 s nas chamadas comuns (v2.83.0):** uma nova tentativa só começa se, somando o tempo já
+  gasto, a espera antes dela e o timeout inteiro da tentativa (15 s), tudo terminar em até 28 s. Falhas
+  rápidas (`429`, `5xx`, erro de rede que volta logo) continuam repetindo; timeout de 15 s não repete (a
+  2ª tentativa passaria dos 28 s), e a resposta é `**Mensagem:** Timeout na requisição (15s)` aos ~15 s.
+  Uma tentativa isolada nunca é encurtada (upload e escrita sem repetição não mudam). Só os relatórios
+  abaixo usam o tempo extra até 65 s.
+- **Relatórios (v2.83.0)** (`GET /reports/*`: histórico de faturamentos, parcelas, faturamentos pendentes,
+  avaliações de chats e de tickets, saúde da carteira): uma tentativa de até 50 s, sem repetição (nem em
+  `429`/`5xx`). Os 50 s são prazo total da requisição (uma resposta que chega aos poucos não passa
+  disso). Timeout num relatório é custo do cálculo para aquele recorte: no timeout a mensagem
+  (`**Código:** TIMEOUT`, `**Mensagem:** Timeout na requisição (50s)`) pede um recorte menor (período mais
+  curto, filtro por cliente/contrato/mesa, `limit` menor) em vez de "tente novamente". Nos 3 relatórios de
+  faturamento, a busca de `client_name` que vem antes tem uma tentativa de até 10 s; se ela não responder,
+  a mensagem pede o `client_id`. Nas avaliações, se o período principal falhar, a consulta do período de
+  comparação é cancelada.
 
 As linhas `**Código:**` e `**Mensagem:**` não mudam de formato. Hoje a dica automática cobre as exigências de mesa na criação e na atualização de ticket (prioridade, item de catálogo e solicitante), desde a v2.71.0 o "Can't update ticket to first stage" do `update_ticket` e, desde a v2.72.0, as recusas conhecidas de `close_ticket`, `cancel_ticket` e `create_ticket` (ver abaixo). Desde a v2.70.0, todas as ferramentas que validam parâmetro obrigatório usam o formato `Problema` / `Como resolver` quando ele falta (ou respondem com uma mensagem própria, listada mais abaixo); nenhuma devolve mais erro de protocolo por parâmetro ausente quando a chamada traz `arguments` (mesmo vazio, `{}`). Com `arguments` omitido, a garantia vale para todas menos 5 ferramentas ainda não ajustadas (`list_clients`, `list_tickets`, `create_ticket`, `search_requestor` e `create_internal_communication`), que nesse caso seguem devolvendo erro de protocolo: envie sempre `arguments`, nem que seja `{}`. Sempre que existe uma ferramenta que descobre o valor, a dica diz qual é: sem `ticket_number` aponta `list_tickets`; sem `client_id`, `search_client` ou `list_clients`; sem `requestor_id`, `list_requestors` ou `search_requestor`; sem o `id` de um endereço ou contato, `list_client_addresses` ou `list_client_contacts`; sem `contract_id` ou `contract_group_id`, `list_contracts` (o grupo é a linha "· grupo"); sem `knowledge_id`, `list_knowledges`; sem `folder_id` ou `knowledge_folder_ids`, `list_knowledge_folders`; sem `reminder_id`, `list_consumption_reminders`; sem `entity_id`, `list_entities`; sem `entity_field_id`, `list_entity_fields`; sem `equipment_id`, `list_equipments`; sem `equipment_type_id`, `list_equipment_types`; sem `technical_group_id`, `list_technical_groups`; sem `role_group_id`, `list_role_groups`; sem a mesa (`desk_id` ou `desk_name`) em `search_stage` e `search_catalog_item`, `list_desks`; sem o `id` de um usuário, `search_user`; de um chat, `list_my_chats`, `list_inbox_chats` ou `list_in_attendance_chats`; de um catálogo, área ou item de serviço, `list_services_catalogs`, `list_services_catalog_areas` ou `list_services_catalog_items`; de um campo personalizado, subcampo ou opção, `list_entities`, `list_entity_fields` ou `list_entity_field_options`; sem `integration_id` em `send_message`, `list_whatsapp_cloud_templates` ou `list_gupshup_templates`; e `entities` vazio em `update_client_entities`/`update_requestor_entities`, `list_entities` e `list_entity_fields`. Onde não há ferramenta de descoberta (nome, e-mail, telefone, horário), a dica diz o formato esperado. Parâmetro presente mas malformado só recebe esse formato onde a ferramenta confere o valor antes de chamar a API (por exemplo, `delete_requestor` e as ferramentas de contrato recusam ID que não seja inteiro positivo, com a mesma dica do ID ausente; `create_appointment` recusa `attendance`, `attendance_kind` e IDs de valorização que não sejam inteiros; desde a v2.71.0, todas as ferramentas de ticket e de comunicação interna (além de `create_appointment` e `list_appointments`) recusam `ticket_number` que não seja só o número, com ou sem `#`; datas, `limit` e `events_limit` fora do formato nas ferramentas de contrato também saem assim; `list_appointments_global` e `list_appointments_report` recusam, sem chamar a API, `start_date`/`end_date` que não existam no calendário (`2026-13-01`, `2026-02-30`, `31/02/2026`) e `end_date` anterior a `start_date` quando as duas vêm em `YYYY-MM-DD`; os outros formatos de data que a API aceita (`01/11/2026`, `2026-11-1`, `2026-11-01T00:00:00`) e qualquer formato que a ferramenta não reconheça seguem para a API como vieram; `list_pre_appointments` recusa `ticket_number` que não seja só o número (desde a v2.72.0 aceita `#123`, como as demais de ticket); `"0"`/`"000"` também são recusados como número de ticket (v2.72.0); `update_my_profile` recusa campo em branco; `list_role_group_users` recusa `email` que não seja texto ou passe de 255 caracteres; as ferramentas de recurso e de usuário e as de escrita de chat (`update_chat`, `archive_chat`, `cancel_chat`, `send_message`) recusam ID que não seja inteiro); nas demais, o valor segue para a API e a resposta vem como erro da API (`Código`/`Mensagem`). Ficam de fora, com mensagem própria, as validações específicas de `list_tickets`, `get_tickets_comparison`, `get_tickets_feedback_report`, `merge_ticket`, `search_requestor` (que pede ao menos um filtro), `list_appointments_global` e `list_appointments_report` (período ausente e filtros), `get_chats_feedback_report` (período), `get_desk`, `list_desk_priorities` e `list_desk_services_catalogs` (mesa ausente: "Erro de validacao"), `create_desk` ("Erro de validação ao criar mesa"), `list_services_catalog_areas` e `list_services_catalog_items` ("Parâmetro obrigatório ausente"), `update_my_profile` e `update_user` ("Nenhum campo para atualizar"), os resultados de busca do `search_catalog_item` (nenhum item, vários itens), as regras de valorização do `create_appointment` ("Regra de negócio violada"), o título obrigatório do `create_knowledge_folder`, o "nenhum campo para atualizar" de `update_contract`, `update_knowledge`, `update_knowledge_folder` e `update_consumption_reminder`, e os percentuais/e-mails dos lembretes de consumo, além de checagens pontuais como limite de itens ou de anexos.
 
@@ -888,6 +903,8 @@ Relatório de avaliações de atendimento (CSAT) de tickets com comparação aut
 
 **Note:** This report requires **administrator/reports permission** — non-admin API keys receive 403.
 
+**Slow report (v2.83.0):** the main and comparison periods are fetched in parallel, each with a single attempt of up to 50 s (no retry). On timeout (`**Código:** TIMEOUT`) the title says which period was too slow and the message asks for a smaller cut: a shorter period, or a filter by `responsible_ids`, `desk_ids` or `client_ids` (the list — `include_list`/`limit` — does not change the cost). If the main period fails, the comparison request is cancelled.
+
 **Parameters:**
 - `start_date` (string, required): Start of the main period (YYYY-MM-DD, e.g., "2026-07-01")
 - `end_date` (string, required): End of the main period (YYYY-MM-DD, e.g., "2026-07-31")
@@ -1378,7 +1395,7 @@ Portfolio health: one band per client (`red`, `yellow`, `green`) and the signals
 **Output:** compact table (client, band, trend with `compare`, signals in attention/critical with their numbers, hours, revenue per hour), with `compare` how many got worse in the whole portfolio (`totals.worsened`, when the API sends it), a "Critérios" line with the thresholds returned by the API, a note that contract usage is computed only for the page (`consumption_scope: page`) and, without the "view values" permission, a note that values are hidden.
 **`structuredContent`:** the result also carries the API JSON in `structuredContent` (alongside the text `content`), for programmatic consumers, with the shape declared in the tool's `outputSchema`. The fields `internal_costs`, `volume` and `signals.revenue_per_hour.billed` are dropped from it, but this is not a confidentiality guarantee: the billed amount can still be derived from `signals.revenue_per_hour.value × hours` (the text also shows Horas and Receita/h). Whether values are visible at all is decided by the API (`values_visible`, "view values" permission). If the API returns a payload outside the declared `outputSchema`, the result carries only the text (no `structuredContent`), so clients that validate it still get the answer. Missing numbers render as "—", never as 0. A 404 (the environment's API did not find the route, e.g. an outdated environment) says the report is unavailable and that retrying will not help.
 
-**Heavy report:** with a large portfolio, the default 90 days and `compare`, the API may take long. The tool makes a single attempt of up to 25 s (no retry, so it stays inside the 30 s server limit); on timeout it asks for a smaller cut (shorter period, `client_ids` or no `compare`) instead of "try again".
+**Heavy report (v2.83.0):** with a large portfolio, the default 90 days and `compare`, the API may take long. Like every report (`GET /reports/*`), the tool makes a single attempt of up to 50 s (no retry; the server function allows 65 s); on timeout it asks for a smaller cut (shorter period, `client_ids` or no `compare`) instead of "try again".
 
 **Permissions:** "Relatórios administrativos" + Licença Tickets. Non-admin users only see the clients they already see in TiFlux.
 
@@ -2904,6 +2921,8 @@ Relatório de avaliações de atendimento (CSAT) de chats com comparação autom
 2. For full chat details (requestor, department, service catalog, origin, timestamps) → use `get_chat` with the `id` returned.
 
 **Note:** This report requires **administrator/reports permission** — non-admin API keys receive 403.
+
+**Slow report (v2.83.0):** the main and comparison periods are fetched in parallel, each with a single attempt of up to 50 s (no retry). On timeout (`**Código:** TIMEOUT`) the title says which period was too slow and the message asks for a smaller cut: a shorter period, or a filter by `responsible_ids`, `department_ids` or `technical_group_ids` (the list — `include_list`/`limit` — does not change the cost). If the main period fails, the comparison request is cancelled.
 
 **Parameters:**
 - `start_date` (string, required): Start of the main period (YYYY-MM-DD, e.g., "2026-07-01")
@@ -4619,6 +4638,8 @@ Returns the organization's billing history. Filters are all optional: billing pe
 
 **Permissions:** Requires "Faturar serviços avulsos e contratos" + Tickets license. Returns **403** for users without billing permission.
 
+**Slow report (v2.83.0):** single attempt of up to 50 s, no retry. On timeout (`**Código:** TIMEOUT`) the message asks for a smaller cut: a shorter period in `billing_start_date`/`billing_end_date` (or `due_*`), a filter by client, `contract_id` or `contract_group_id`, or a smaller `limit` (e.g. 50). With `client_name`, the client lookup gets a single attempt of up to 10 s; if it does not answer, the message asks for `client_id`.
+
 **Parameters:**
 
 | Parameter | Type | Required | Default | Description |
@@ -4670,6 +4691,8 @@ Lists the installments (cycles) of contracts and contract groups: billing date, 
 
 **Permissions:** Requires "Faturar serviços avulsos e contratos" + Tickets license (`403` code `40301` without the permission, `40304` without the license — the messages are distinct).
 
+**Slow report (v2.83.0):** single attempt of up to 50 s, no retry. On timeout (`**Código:** TIMEOUT`) the message asks for a smaller cut: filter by `contract_id`, `contract_group_id` or client, a shorter `billing_start_date`/`billing_end_date` period, or a smaller `limit` (e.g. 50). With `client_name`, the client lookup gets a single attempt of up to 10 s; if it does not answer, the message asks for `client_id`.
+
 **Parameters:**
 
 | Parameter | Type | Required | Default | Description |
@@ -4711,6 +4734,8 @@ _Valor do contrato e excedente só existem depois de faturar: parcela pendente m
 Lists the contract and contract-group installments not yet billed, with the calculated value. **This is not the organization's total to bill:** it does **not** include one-off values, extras and travel shifts ("deslocamentos"), contracts with automatic billing, clients in a batch billing running right now, or the own installments of a contract that is a group member (they belong to the group). The portal's "Faturamentos pendentes" report includes one-off values by default and only matches this list when you select just "Mostrar: Contratos"; it also hides zero-value rows by default, which appear here as `R$ 0,00` (the tool follows the API). Every response (rich, compact, empty or cut) opens with a fixed block, **"O que este relatório considera"**, saying exactly this, before the table. For all installments without a billing (automatic ones included) use `list_billing_cycles` with `type: pending`; for the extras of a ticket, `list_ticket_extra_values`.
 
 **Permissions:** Requires "Faturar serviços avulsos e contratos" + Tickets license (`40301` × `40304` distinct). Values are never masked in this report.
+
+**Slow report (v2.83.0):** single attempt of up to 50 s, no retry (on billing days a 200-row page can take 15–20 s). On timeout (`**Código:** TIMEOUT`) the message asks for a smaller cut: a smaller `limit` (e.g. 50), a filter by client, `contract_id` or `contract_group_id`, or an earlier `date` (the list brings installments up to `date`, so an earlier date brings fewer). With `client_name`, the client lookup gets a single attempt of up to 10 s; if it does not answer, the message asks for `client_id`.
 
 **Parameters:**
 
