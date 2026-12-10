@@ -11,6 +11,7 @@ const { textResponse } = require('../_shared/response');
 const { errorResponse, apiFailureResponse, withValidationResponse, toolErrorResponse } = require('../_shared/errors');
 const { requireIntField, ID_PARAM_HINTS } = require('../_shared/validators');
 const { resolveTechnicalGroup } = require('../_shared/technicalGroupResolver');
+const { formatUserLicenses, licenseHint, LICENSE_FIELD_SCHEMAS, LICENSE_RULES_TEXT } = require('./userLicenses');
 
 const UPDATABLE_FIELDS = [
   'name',
@@ -29,7 +30,7 @@ const UPDATABLE_FIELDS = [
 
 const schema = {
   name: 'update_user',
-  description: 'Atualizar um usuário/agente existente no TiFlux (requer permissão de administrador). O campo id é obrigatório. Ao menos um campo de dados deve ser informado. Suporta atualização de grupo técnico por nome (technical_group_name) ou ID (technical_group_id).',
+  description: 'Atualizar um usuário/agente existente no TiFlux (requer permissão de administrador). O campo id é obrigatório. Ao menos um campo de dados deve ser informado. Suporta atualização de grupo técnico por nome (technical_group_name) ou ID (technical_group_id). ' + LICENSE_RULES_TEXT,
   inputSchema: {
     type: 'object',
     properties: {
@@ -74,30 +75,19 @@ const schema = {
         type: 'string',
         description: 'Código de país (opcional)'
       },
-      whatsapp_license: {
-        type: 'boolean',
-        description: 'Licença de WhatsApp (opcional)'
-      },
-      tickets_license: {
-        type: 'boolean',
-        description: 'Licença de tickets (opcional)'
-      },
-      remote_access_license: {
-        type: 'boolean',
-        description: 'Licença de acesso remoto (opcional)'
-      },
-      api_license: {
-        type: 'boolean',
-        description: 'Licença de API (opcional)'
-      },
-      splashtop_license: {
-        type: 'boolean',
-        description: 'Licença Splashtop (opcional)'
-      }
+      ...LICENSE_FIELD_SCHEMAS
     },
     required: ['id']
   }
 };
+
+function failureTail(response) {
+  const hint = licenseHint(response);
+  if (hint) return hint;
+  if (response.status === 403) return '*Esta operação requer permissão de administrador.*';
+  if (response.status === 404) return '*Verifique se o usuário existe e se o ID está correto.*';
+  return '*Verifique os dados informados e suas permissões.*';
+}
 
 async function execute(args, { api }) {
   const id = requireIntField(args, 'id', null, { hint: ID_PARAM_HINTS.user });
@@ -137,27 +127,19 @@ async function execute(args, { api }) {
     const response = await api.updateUser(id, body);
 
     if (response.error) {
-      const is403 = response.status === 403;
-      const is404 = response.status === 404;
-      return apiFailureResponse(
-        `**❌ Erro ao atualizar usuário #${id}**`,
-        response,
-        is403
-          ? '*Esta operação requer permissão de administrador.*'
-          : is404
-            ? '*Verifique se o usuário existe e se o ID está correto.*'
-            : '*Verifique os dados informados e suas permissões.*'
-      );
+      return apiFailureResponse(`**❌ Erro ao atualizar usuário #${id}**`, response, failureTail(response));
     }
 
     const user = response.data || {};
     const updatedFields = Object.keys(body).join(', ');
+    const licenses = formatUserLicenses(user.user_licenses);
 
     return textResponse(
       `**✅ Usuário #${id} atualizado com sucesso!**\n\n` +
       `**ID:** ${user.id || id}\n` +
       `**Nome:** ${user.name || args.name || 'N/A'}\n` +
-      `**Campos atualizados:** ${updatedFields}\n\n` +
+      `**Campos atualizados:** ${updatedFields}\n` +
+      (licenses ? `${licenses}\n` : '') + '\n' +
       `*✅ Usuário atualizado via API TiFlux*`
     );
   } catch (error) {

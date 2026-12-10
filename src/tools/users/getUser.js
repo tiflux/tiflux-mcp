@@ -48,10 +48,6 @@ function formatUser(user, verbosity) {
 
   text += `**Google Auth:** ${user.gauth_enabled ? 'Habilitado' : 'Desabilitado'}\n`;
 
-  if (user.signature) {
-    text += `\n**Assinatura:** ${user.signature}\n`;
-  }
-
   text += `\n${footer(verbosity)}`;
   return text;
 }

@@ -1465,11 +1465,19 @@ Create a new user/agent in Tiflux (**requires administrator permission** — ret
 - `email` (string, required): User email
 - `technical_group_id` (number, optional): ID of the technical group to assign the user to (required if `technical_group_name` not provided)
 - `technical_group_name` (string, optional): Name of the technical group — fuzzy match; if ambiguous, lists available groups and asks for clarification
-- `whatsapp_license` (boolean, optional): WhatsApp license
-- `tickets_license` (boolean, optional): Tickets license
-- `remote_access_license` (boolean, optional): Remote access license
-- `api_license` (boolean, optional): API license
-- `splashtop_license` (boolean, optional): Splashtop license
+- `tickets_license` (boolean, optional): Tickets license (attend tickets)
+- `whatsapp_license` (boolean, optional): WhatsApp license (WhatsApp API chats)
+- `remote_access_license` (boolean, optional): Remote access license (requires Tickets)
+- `api_license` (boolean, optional): API license (access to the API and MCP)
+- `splashtop_license` (boolean, optional): Splashtop license (requires Tickets)
+
+**License rules** (the API validates them; the MCP adds a Portuguese hint to the error):
+- On creation, enable at least Tickets or WhatsApp.
+- Remote access and Splashtop require Tickets enabled.
+- With API enabled, Tickets and WhatsApp cannot both be disabled.
+- Changing licenses or the technical group of another agent requires the "Gerenciar usuários" (`users_manage`) permission (403 otherwise).
+- Client-type users do not receive licenses.
+- A license with no free seat in the organization is refused.
 
 **`technical_group_name` semantics:** If the name resolves to exactly 1 group, it proceeds. If 0 or N groups match (or no name is provided), the tool lists all available groups (`id — name`) and asks you to specify — no silent failure.
 
@@ -1483,7 +1491,7 @@ Create a new user/agent in Tiflux (**requires administrator permission** — ret
 }
 ```
 
-**Returns:** Confirmation with the created user's ID and name. Use the ID as `responsible_id` in tickets.
+**Returns:** Confirmation with the created user's ID, name, email, technical group, a `**Licenças:**` line with the saved licenses (Tickets · WhatsApp · Acesso remoto · Splashtop · API) and `**Situação:** convite enviado por e-mail` — creation is an e-mail invitation, the user only signs in after accepting it. Use the ID as `responsible_id` in tickets. When the API does not return an ID yet, the answer reads "Convite enviado para <email>" without an ID line and says to use `search_user` with the e-mail after the invitation is accepted. If the API accepts the request but the response has no user data, the answer is a warning (no ✅) saying not to repeat the request and to check with `search_user` by e-mail.
 
 ### get_user
 Retrieve full details of a user/agent by ID (**requires administrator permission**).
@@ -1500,7 +1508,7 @@ Retrieve full details of a user/agent by ID (**requires administrator permission
 }
 ```
 
-**Returns:** User details including: `id`, `name`, `email`, type (`_type`), active status, `technical_group_id`, `telephone`, `extension`, `client_ids`, `last_login_at`, Google Auth status (`gauth_enabled`), and `signature`.
+**Returns:** User details including: `id`, `name`, `email`, type (`_type`), active status, `technical_group_id`, `telephone`, `extension`, `client_ids`, `last_login_at`, and Google Auth status (`gauth_enabled`). The user's e-mail signature is not shown: it is HTML for e-mails (logos, layout) and the useful data (name, e-mail, phone, extension) is already in the fields above.
 
 ### update_user
 Update an existing user/agent (partial update — **requires administrator permission**). The `id` field is required; at least one data field must be provided.
@@ -1518,11 +1526,19 @@ Update an existing user/agent (partial update — **requires administrator permi
 - `telephone` (string, optional): User telephone
 - `client_ids` (array of numbers, optional): Client IDs linked to this user
 - `country_code` (string, optional): Country code
-- `whatsapp_license` (boolean, optional): WhatsApp license
-- `tickets_license` (boolean, optional): Tickets license
-- `remote_access_license` (boolean, optional): Remote access license
-- `api_license` (boolean, optional): API license
-- `splashtop_license` (boolean, optional): Splashtop license
+- `tickets_license` (boolean, optional): Tickets license (attend tickets)
+- `whatsapp_license` (boolean, optional): WhatsApp license (WhatsApp API chats)
+- `remote_access_license` (boolean, optional): Remote access license (requires Tickets)
+- `api_license` (boolean, optional): API license (access to the API and MCP)
+- `splashtop_license` (boolean, optional): Splashtop license (requires Tickets)
+
+**License rules** (the API validates them; the MCP adds a Portuguese hint to the error):
+- On creation, enable at least Tickets or WhatsApp.
+- Remote access and Splashtop require Tickets enabled.
+- With API enabled, Tickets and WhatsApp cannot both be disabled.
+- Changing licenses or the technical group of another agent requires the "Gerenciar usuários" (`users_manage`) permission (403 otherwise).
+- Client-type users do not receive licenses.
+- A license with no free seat in the organization is refused.
 
 **Example:**
 ```json
@@ -1533,7 +1549,7 @@ Update an existing user/agent (partial update — **requires administrator permi
 }
 ```
 
-**Returns:** Confirmation with user ID, updated name, and list of updated fields.
+**Returns:** Confirmation with user ID, updated name, list of updated fields and, when the API returns it, the `**Licenças:**` line with the final state of the licenses.
 
 ### update_my_profile
 Update the profile of the **authenticated user itself** — the owner of the API key or of the OAuth login used by the MCP (same behavior in Server and SDK modes). To edit another user, use `update_user`.

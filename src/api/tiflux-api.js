@@ -1891,6 +1891,7 @@ class TiFluxAPI {
    *
    * @param {object} body - { name*, email*, technical_group_id*, whatsapp_license, tickets_license,
    *                          remote_access_license, api_license, splashtop_license }
+   * @returns resposta 201: { message, user: { id|null, name, email, user_licenses } } (id null = reconvite)
    */
   async createUser(body) {
     const jsonData = JSON.stringify(body);
