@@ -398,6 +398,7 @@ Comprehensive ticket information including:
 - Custom fields: when present, includes field type, current value, `required` flag (shown as `(obrigatório)` suffix), and options already set for `single_select`/`checkbox` fields (with IDs for `list_entity_field_options`)
 - **Legacy catalog fields** (`custom_fields`, old service-catalog format, read-only): block `Campos do catálogo (formato antigo)` with `title: value` (checkbox → checked options; radio → chosen option); omitted when empty/null
 - **Description in Markdown** (`rich`): converted from the API HTML (line breaks, links, images as `![](url)`), capped at 8,000 characters with a warning pointing to the internal URL (`compact` keeps the 800-char summary)
+- **Expired link warning** (`rich`, v2.86.0): images, links and bare URLs in the description whose signature has already expired (read from `X-Amz-Date` + `X-Amz-Expires`, no network call) get the suffix `*(link vencido em DD/MM/AAAA HH:MM)*` (Brasília time), and the description ends with `*⚠️ Imagens e anexos do chat de origem não podem mais ser baixados por este link. Abra o ticket no TiFlux para ver os arquivos.*`. This happens on tickets created from a chat: the chat attachment links are stored already signed (72h) and the API does not renew them on read. Valid links are unchanged; `compact` is unchanged.
 
 **Verbosity (`compact` mode):**
 - Hierarchy: single line `Pai: #N | Filhos: #A, #B` (numbers only, no titles)
@@ -1870,6 +1871,8 @@ Create a new internal communication in a ticket.
 ### list_internal_communications
 List internal communications for a ticket.
 
+**New in v2.86.0:** the 150-character excerpt marks each pasted image as `[imagem]`, and the first communication with files on the page shows `📎 N arquivo(s) (use get_internal_communication para baixar)` (the list endpoint only returns the file count). To see and download images and attachments, use `get_internal_communication` with the ID.
+
 **Header (v2.81.0):** `N de TOTAL` (`X-Total-Items`) or `N nesta página` — was `N encontrados`, the page size.
 
 **Parameters:**
@@ -2328,7 +2331,12 @@ Merge ("Agrupar ticket" in the portal) one ticket into another. The ticket in `m
 ```
 
 ### get_internal_communication
-Get a specific internal communication with full content.
+Get a specific internal communication by ID, with the full text in Markdown, the images pasted in the text as `![name](url)` and the attached files with name and download link. Use it to download images and attachments of a communication: `list_internal_communications` only shows how many files there are. Internal communication files do not appear in `get_ticket_files`.
+
+**New in v2.86.0:**
+- Text in Markdown (line breaks, links and images preserved; `javascript:` links dropped), capped at 40,000 characters with a warning.
+- Section `**📎 Arquivos Anexados (N):**` with name, `file_id`, size, content type and `🔗 [Download](url)` (only for `http(s)` URLs).
+- The API signs image and attachment URLs at read time, valid for **72 hours**. When there is an image or attachment, the response ends with: `*Links válidos por 72 horas a partir desta consulta. Depois disso, chame get_internal_communication de novo para gerar links novos.*`
 
 **Parameters:**
 - `ticket_number` (string, required): Ticket number containing the communication

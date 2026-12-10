@@ -3,7 +3,8 @@
  *
  * Endpoint: GET /tickets/{ticket_number}/internal_communications (via api.listInternalCommunications).
  * Formato da resposta: paginacao heuristica (data.length === limit ? proxima : ultima)
- * e truncamento HTML em 150 chars por comunicacao.
+ * e trecho em texto puro de 150 chars por comunicacao (<img> vira [imagem]).
+ * A view :index traz so files_count; imagens e anexos com link ficam no get.
  */
 
 const { textResponse } = require('../_shared/response');
@@ -11,10 +12,60 @@ const { errorResponse, toolErrorResponse, withValidationResponse } = require('..
 const { requireTicketNumber } = require('../_shared/validators');
 const { footer, pagination, dateTime, pageCountLabel } = require('../_shared/format');
 const { paginationSchemaProperties } = require('../_shared/schemaProps');
+const { stripHtml } = require('../_shared/markdown');
+
+const FILES_HINT = ' (use get_internal_communication para baixar)';
+
+/** Fim da tag que abre em `start` (indice do `>`), ignorando `>` dentro de aspas; -1 se nao fecha. */
+function tagEnd(html, start) {
+  let quote = null;
+  for (let j = start; j < html.length; j++) {
+    const c = html[j];
+    if (quote) { if (c === quote) quote = null; }
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === '>') return j;
+  }
+  return -1;
+}
+
+/** Inicio do proximo `<img` (sem caixa) a partir de `from`; -1 se nao ha. Sem toLowerCase do texto inteiro. */
+function nextImg(html, from) {
+  for (let j = html.indexOf('<', from); j !== -1; j = html.indexOf('<', j + 1)) {
+    if (html.slice(j + 1, j + 4).toLowerCase() === 'img') return j;
+  }
+  return -1;
+}
+
+/**
+ * Marca cada <img ...> como [imagem] antes de remover as tags (passada unica, sem regex).
+ * Indices sempre sobre o proprio html (toLowerCase do texto todo muda o comprimento em
+ * alguns caracteres, ex.: 'İ'), e `>` dentro de atributo entre aspas nao fecha a tag.
+ */
+function markImages(html) {
+  let out = '';
+  let i = 0;
+  while (i < html.length) {
+    const start = nextImg(html, i);
+    if (start === -1) { out += html.slice(i); break; }
+    const end = tagEnd(html, start);
+    if (end === -1) { out += html.slice(i); break; }
+    out += `${html.slice(i, start)} [imagem] `;
+    i = end + 1;
+  }
+  return out;
+}
+
+/** Trecho em texto puro (150 chars), com [imagem] no lugar de cada imagem colada. */
+function communicationExcerpt(html) {
+  if (!html) return 'Conteúdo não disponível';
+  let content = stripHtml(markImages(String(html))).replace(/\s+/g, ' ').trim();
+  if (content.length > 150) content = content.substring(0, 150) + '...';
+  return content;
+}
 
 const schema = {
   name: 'list_internal_communications',
-  description: 'Listar comunicações internas existentes em um ticket específico',
+  description: 'Listar comunicações internas existentes em um ticket específico. Mostra quantos arquivos cada comunicação tem e marca [imagem] no trecho; para ver e baixar imagens e anexos, use get_internal_communication com o ID.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -31,24 +82,19 @@ const schema = {
 function formatCommunicationsList(ticket_number, communications, offset, limit, verbosity, total) {
   let text = `**📋 Comunicações Internas do Ticket #${ticket_number}** (${pageCountLabel(communications.length, total)})\n\n`;
 
+  let hintShown = false;
   communications.forEach((comm, index) => {
     const commId = comm.id || 'N/A';
     const authorName = comm.user?.name || 'Autor não informado';
     const createdAt = comm.created_at ? dateTime(comm.created_at, verbosity) : 'Data não informada';
 
-    let content = '';
-    if (comm.text) {
-      content = comm.text.replace(/<[^>]*>/g, '').trim();
-      if (content.length > 150) {
-        content = content.substring(0, 150) + '...';
-      }
-    } else {
-      content = 'Conteúdo não disponível';
-    }
+    const content = communicationExcerpt(comm.text);
 
     let filesInfo = '';
     if (comm.files_count && comm.files_count > 0) {
-      filesInfo = ` 📎 ${comm.files_count} arquivo(s)`;
+      // Dica uma vez por pagina, na 1a comunicacao com arquivo (sem repetir).
+      filesInfo = ` 📎 ${comm.files_count} arquivo(s)${hintShown ? '' : FILES_HINT}`;
+      hintShown = true;
     }
 
     text += `**${index + 1}. Comunicação #${commId}**\n` +

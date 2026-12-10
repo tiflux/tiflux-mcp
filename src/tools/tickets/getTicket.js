@@ -16,6 +16,7 @@ const { footer, truncate, dateTime } = require('../_shared/format');
 const { formatEntityField } = require('../_shared/entityFields');
 const { htmlToMarkdown } = require('../_shared/htmlToMarkdown');
 const { LAST_ANSWER_TYPE_LABELS } = require('../_shared/ticketLabels');
+const { signedUrlExpiry } = require('../_shared/signedUrl');
 
 // Teto da descricao no rich (H17): descricoes longas estouravam a resposta sem aviso.
 const RICH_DESCRIPTION_MAX = 8000;
@@ -59,19 +60,61 @@ function legacyCatalogFieldsBlock(customFields) {
   return `\n**Campos do catálogo (formato antigo):**\n${lines.join('\n')}\n`;
 }
 
-/** Descricao do rich em Markdown (H17), cortada em RICH_DESCRIPTION_MAX com aviso + URL interna. */
-function richDescription(ticket) {
+// URL http(s) no Markdown (imagem, link ou solta no texto). Sem espaco, parenteses,
+// colchetes nem <>; o `)` opcional fecha o ![](url)/[](url) para o sufixo sair depois dele.
+const URL_IN_MARKDOWN = /https?:\/\/[^\s()<>[\]]+\)?/g;
+
+const EXPIRED_LINKS_NOTICE = '*⚠️ Imagens e anexos do chat de origem não podem mais ser baixados por este link. Abra o ticket no TiFlux para ver os arquivos.*';
+
+const BR_WALL = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Sao_Paulo', hourCycle: 'h23',
+  day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
+});
+
+/** `DD/MM/AAAA HH:MM` em horario de Brasilia. */
+function brDateTime(d) {
+  const p = Object.fromEntries(BR_WALL.formatToParts(d).map(x => [x.type, x.value]));
+  return `${p.day}/${p.month}/${p.year} ${p.hour}:${p.minute}`;
+}
+
+/**
+ * Marca links com assinatura ja vencida (X-Amz-Date + X-Amz-Expires) com
+ * ` *(link vencido em DD/MM/AAAA HH:MM)*`. O MCP nao consegue reassinar (ex.: anexo
+ * de chat gravado ja assinado na descricao); link valido ou nao assinado nao muda.
+ * URL seguida de `]` (sem o `)` de fechamento) e o texto de um [url](url): so a do href
+ * recebe o sufixo. Ja `IMG)]` e uma imagem dentro de link ([![](IMG)](HREF)) e e avaliada.
+ */
+function markExpiredLinks(md, now = Date.now()) {
+  let expired = 0;
+  const text = md.replace(URL_IN_MARKDOWN, (match, offset, whole) => {
+    if (whole[offset + match.length] === ']' && !match.endsWith(')')) return match;
+    const url = match.endsWith(')') ? match.slice(0, -1) : match;
+    const expiry = signedUrlExpiry(url);
+    if (!expiry || expiry.getTime() > now) return match;
+    expired++;
+    return `${match} *(link vencido em ${brDateTime(expiry)})*`;
+  });
+  return { text, expired };
+}
+
+/**
+ * Descricao do rich em Markdown (H17), cortada em RICH_DESCRIPTION_MAX com aviso + URL interna.
+ * Links vencidos sao marcados antes do corte; o aviso de link vencido vai depois dele.
+ */
+function richDescription(ticket, now = Date.now()) {
   if (!ticket.description) return 'Sem descrição';
-  const md = htmlToMarkdown(String(ticket.description)).trim();
-  if (!md) return 'Sem descrição';
-  if (md.length <= RICH_DESCRIPTION_MAX) return md;
+  const raw = htmlToMarkdown(String(ticket.description)).trim();
+  if (!raw) return 'Sem descrição';
+  const { text: md, expired } = markExpiredLinks(raw, now);
+  const notice = expired > 0 ? `\n\n${EXPIRED_LINKS_NOTICE}` : '';
+  if (md.length <= RICH_DESCRIPTION_MAX) return `${md}${notice}`;
   const where = ticket.url_internal_path ? `abra a URL interna (${ticket.url_internal_path})` : 'abra o ticket no TiFlux';
-  return `${md.slice(0, RICH_DESCRIPTION_MAX)}…\n\n*⚠️ Descrição cortada em ${RICH_DESCRIPTION_MAX.toLocaleString('pt-BR')} de ${md.length.toLocaleString('pt-BR')} caracteres; para o texto completo, ${where}.*`;
+  return `${md.slice(0, RICH_DESCRIPTION_MAX)}…\n\n*⚠️ Descrição cortada em ${RICH_DESCRIPTION_MAX.toLocaleString('pt-BR')} de ${md.length.toLocaleString('pt-BR')} caracteres; para o texto completo, ${where}.*${notice}`;
 }
 
 const schema = {
   name: 'get_ticket',
-  description: 'Buscar um ticket específico no TiFlux pelo número. Retorna informações completas incluindo: hierarquia (ticket pai e tickets filhos/desdobramentos), solicitante (quem abriu o ticket), resumo de checklists (com aviso se bloqueiam o fechamento), status (ID e nome), prioridade (ID e nome), mesa (ID e nome), estágio (ID, nome e emoji indicator), catálogo de serviços (item ID/nome, área e catálogo), responsável (ID, nome e email), cliente (ID, nome e status), seguidores, horas trabalhadas, SLA (status detalhado, incluindo "Fechado em" com data/hora de fechamento em horário de Brasília e "Resolvido no prazo" quando o ticket está fechado; em ticket aberto, "SLA de atendimento"/"SLA de resolução" mostram o estado atual — no prazo ou estourado), equipamento vinculado, feedback/avaliação, URLs (interna e externa) campos personalizados opcionais e, em tickets antigos, os \"Campos do catálogo (formato antigo)\". A descrição sai em Markdown (sem HTML), cortada em 8.000 caracteres com aviso e a URL interna; \"Última resposta\" sai como atendente/cliente. Datas e horas (criação, atualização, expirações de SLA e fechamento) em horário de Brasília (no compact, ISO com offset -03:00). No compact, os prazos saem rotulados: "Resolução vence" e "Atendimento vence" (com no prazo/estourado), "Prazo do estágio" e "SLA pausado". "Protocolo" não existe na API: o número que o cliente chama de protocolo costuma ser o número do ticket (use aqui) ou o ID de um chat (tente get_chat); se não achar, busque com list_tickets search.',
+  description: 'Buscar um ticket específico no TiFlux pelo número. Retorna informações completas incluindo: hierarquia (ticket pai e tickets filhos/desdobramentos), solicitante (quem abriu o ticket), resumo de checklists (com aviso se bloqueiam o fechamento), status (ID e nome), prioridade (ID e nome), mesa (ID e nome), estágio (ID, nome e emoji indicator), catálogo de serviços (item ID/nome, área e catálogo), responsável (ID, nome e email), cliente (ID, nome e status), seguidores, horas trabalhadas, SLA (status detalhado, incluindo "Fechado em" com data/hora de fechamento em horário de Brasília e "Resolvido no prazo" quando o ticket está fechado; em ticket aberto, "SLA de atendimento"/"SLA de resolução" mostram o estado atual — no prazo ou estourado), equipamento vinculado, feedback/avaliação, URLs (interna e externa) campos personalizados opcionais e, em tickets antigos, os \"Campos do catálogo (formato antigo)\". A descrição sai em Markdown (sem HTML), cortada em 8.000 caracteres com aviso e a URL interna; link de imagem ou anexo com validade vencida (ex.: arquivos do chat de origem) sai marcado "(link vencido em DD/MM/AAAA HH:MM)", com aviso no fim da descrição: não tente outro link, oriente abrir o ticket no TiFlux; \"Última resposta\" sai como atendente/cliente. Datas e horas (criação, atualização, expirações de SLA e fechamento) em horário de Brasília (no compact, ISO com offset -03:00). No compact, os prazos saem rotulados: "Resolução vence" e "Atendimento vence" (com no prazo/estourado), "Prazo do estágio" e "SLA pausado". "Protocolo" não existe na API: o número que o cliente chama de protocolo costuma ser o número do ticket (use aqui) ou o ID de um chat (tente get_chat); se não achar, busque com list_tickets search.',
   inputSchema: {
     type: 'object',
     properties: {
