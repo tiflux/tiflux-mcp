@@ -33,9 +33,9 @@ function detailIncludes(detail, key, fragment) {
 }
 
 const ONLY_HOURS_MESSAGE =
-  'Por enquanto a API só atende contratos de **Crédito**, **Horas** e **Horas cumulativas** (escrita e leitura de aditivos, PDF e arquivos). ' +
-  'A modalidade deste contrato (Livre, Compartilhado, SaaS/Produto ou Por atendimento) ainda não é suportada ' +
-  '— faça a operação pelo portal do TiFlux (as demais modalidades serão liberadas pela API aos poucos).';
+  'Por enquanto o MCP só atende contratos de **Crédito**, **Horas**, **Horas cumulativas** e **SaaS/Produto** (escrita e leitura de aditivos, PDF e arquivos). ' +
+  'A modalidade deste contrato (Livre, Compartilhado ou Por atendimento) ainda não é suportada ' +
+  '— faça a operação pelo portal do TiFlux.';
 
 /**
  * 422 de `automatic_billing` ao ligar o faturamento automatico com Asaas ativo na
@@ -96,7 +96,7 @@ const COMMON_422 = [
   },
   {
     key: 'contract_type_id', fragment: 'is invalid',
-    message: 'Tipo de contrato inválido: não existe ou é de outra organização. Liste os tipos com `list_contract_types` (use um de modalidade Crédito, Horas ou Horas cumulativas).'
+    message: 'Tipo de contrato inválido: não existe ou é de outra organização. Liste os tipos com `list_contract_types` (use um de modalidade Crédito, Horas, Horas cumulativas ou SaaS/Produto).'
   },
   {
     key: 'automatic_renewal', fragment: 'do not have automatic renewal',
@@ -130,6 +130,36 @@ const COMMON_422 = [
   {
     key: 'qtd_hours', fragment: 'greater than zero',
     message: '`qtd_hours` (horas por ciclo de fechamento) precisa ser maior que zero.'
+  },
+  // Itens do aditivo SaaS/Produto (spec 2026-12-09-contratos-saas-produto-itens-do-aditivo; en.yml:802-803, contract.rb:647-734).
+  {
+    key: 'items', fragment: 'at least 1 registered item',
+    message: 'Contrato SaaS/Produto precisa de ao menos 1 item em `items` (nome, quantidade e valor unitário).'
+  },
+  {
+    key: '*', fragment: 'There is already an item with this name',
+    message: 'Dois itens com o mesmo nome (sem diferenciar maiúsculas nem espaços). Renomeie ou junte os dois.'
+  },
+  {
+    key: '*', fragment: 'is invalid',
+    match: (field) => /^items\.\d+\.id$/.test(field),
+    message: (_m, ctx) => `O \`id\` do item ${ctx.field.split('.')[1]} não pertence ao aditivo (na edição) nem ao último aditivo (no aditivo novo). Confira com \`get_contract_rider\`, ou omita o \`id\` para criar o item.`
+  },
+  {
+    key: 'id', fragment: 'Only the last rider can be edited',
+    message: 'Só o último aditivo é editável. Veja `list_contract_riders`.'
+  },
+  {
+    key: '*', fragment: 'Billing has to be a complete period',
+    message: 'No aditivo durante a vigência, os meses até o fim do ciclo precisam fechar ciclos de faturamento inteiros. Ajuste `start_date` ou use `end_of_cycle`.'
+  },
+  {
+    key: 'closing_period', fragment: 'is not included in the list',
+    message: 'Em SaaS/Produto, o ciclo de fechamento (`closing_period`) é sempre 1 (mensal).'
+  },
+  {
+    key: '*', fragment: 'Discount value cannot be greater than contract value',
+    message: 'O desconto passa do valor do aditivo (em SaaS/Produto, a soma de quantidade × valor unitário dos itens).'
   },
   {
     key: 'id', fragment: 'already has billings',
@@ -168,8 +198,8 @@ function translateDetail(detail, specific, ctx) {
   const fields = detail && typeof detail === 'object' && !Array.isArray(detail) ? detail : { detail };
   for (const [field, raw] of Object.entries(fields)) {
     for (const msg of flattenDetailMessages(raw)) {
-      const hit = mappings.find(m => (m.key === '*' || m.key === field) && msg.includes(m.fragment));
-      const line = hit ? `• ${resolveMessage(hit, msg, ctx)}` : `• **${field}:** ${msg}`;
+      const hit = mappings.find(m => (m.key === '*' || m.key === field) && (!m.match || m.match(field)) && msg.includes(m.fragment));
+      const line = hit ? `• ${resolveMessage(hit, msg, { ...ctx, field })}` : `• **${field}:** ${msg}`;
       if (hit) known = true;
       if (!lines.includes(line)) lines.push(line);
     }
@@ -225,6 +255,8 @@ function rateLimitedResponse(title, response) {
 }
 
 const CREDIT_ONLY_PARAMS = [':tax', ':internal_value', ':external_value', ':remote_value'];
+const ITEMS_ONLY_HINT = '`items` só vale em contratos **SaaS/Produto**. Nas outras modalidades, use `value`.';
+const VALUE_IN_ITEMS_HINT = 'Em SaaS/Produto não envie `value`: o valor é a soma dos itens. Envie `items`.';
 const HOURS_ONLY_PARAMS = [':qtd_hours', ':surplus_hour_value'];
 
 /** O 400 cita algum destes parametros (":tax" nao casa ":tax_x"). */
@@ -250,6 +282,9 @@ function unpermittedHint(error) {
   if (citesParam(error, HOURS_ONLY_PARAMS)) {
     hints.push('`qtd_hours` e `surplus_hour_value` só valem em contratos de **Horas** e **Horas cumulativas**. Em Crédito, remova esses campos.');
   }
+  // SaaS/Produto: `items` fora da modalidade e `value` dentro dela (contract_writable.rb, contracts_controller.rb).
+  if (citesParam(error, [':items'])) hints.push(ITEMS_ONLY_HINT);
+  if (citesParam(error, [':value'])) hints.push(VALUE_IN_ITEMS_HINT);
   if (hints.length === 0) hints.push('A API recusou um parâmetro não permitido ou malformado. Envie só os campos documentados na tool.');
   return `*${hints.join(' ')} Nada foi gravado.*`;
 }
@@ -347,6 +382,8 @@ module.exports = {
   detailIncludes,
   translateDetail,
   contractSubresourceNotFoundHint,
+  unpermittedHint,
+  citesParam,
   uncertainWriteResponse,
   rateLimitedResponse,
   contractWriteErrorResponse

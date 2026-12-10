@@ -19,7 +19,7 @@ const EDITABLE_RULES = { cancellation: NOTIFICATION_RULES.cancellation, readjust
 
 const schema = {
   name: 'update_contract_notification',
-  description: 'Alterar os gatilhos de um aviso de vencimento/reajuste de um contrato de Crédito, Horas ou Horas cumulativas: cancellation (aviso de VENCIMENTO do contrato) e readjust (aviso de reajuste). E-mail e antecedência NÃO mudam por aqui — para trocá-los, exclua o aviso (delete_contract_notification) e crie outro (create_contract_notification). O ID do aviso aparece em get_contract ("Avisos de vencimento e reajuste", número após "#"). Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Alterar os gatilhos de um aviso de vencimento/reajuste de um contrato de Crédito, Horas, Horas cumulativas ou SaaS/Produto: cancellation (aviso de VENCIMENTO do contrato) e readjust (aviso de reajuste). E-mail e antecedência NÃO mudam por aqui — para trocá-los, exclua o aviso (delete_contract_notification) e crie outro (create_contract_notification). O ID do aviso aparece em get_contract ("Avisos de vencimento e reajuste", número após "#"). Livre, Compartilhado e Por atendimento ainda não são atendidos pelo MCP (use o portal). Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

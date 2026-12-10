@@ -24,7 +24,7 @@ const NOTIFICATION_RULES = {
 
 const schema = {
   name: 'create_contract_notification',
-  description: 'Cadastrar um aviso por e-mail de vencimento e/ou reajuste em um contrato de Crédito, Horas ou Horas cumulativas: o e-mail recebe o aviso `period` dias antes. cancellation = aviso de VENCIMENTO do contrato (não é de cancelamento); readjust = aviso de reajuste (fim do último aditivo). Os dois valem true quando omitidos. E-mail e antecedência não podem ser alterados depois (exclua e recrie). Os avisos existentes aparecem em get_contract, com o ID (#). Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Cadastrar um aviso por e-mail de vencimento e/ou reajuste em um contrato de Crédito, Horas, Horas cumulativas ou SaaS/Produto: o e-mail recebe o aviso `period` dias antes. cancellation = aviso de VENCIMENTO do contrato (não é de cancelamento); readjust = aviso de reajuste (fim do último aditivo). Os dois valem true quando omitidos. E-mail e antecedência não podem ser alterados depois (exclua e recrie). Os avisos existentes aparecem em get_contract, com o ID (#). Livre, Compartilhado e Por atendimento ainda não são atendidos pelo MCP (use o portal). Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

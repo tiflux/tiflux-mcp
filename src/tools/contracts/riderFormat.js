@@ -1,7 +1,8 @@
 /**
  * Formatter de aditivo (rider) de contrato — compartilhado por
  * list_contract_riders, get_contract_rider, create_contract_rider e
- * update_contract_rider (spec 2026-11-25-contratos-horas-...).
+ * update_contract_rider (spec 2026-11-25-contratos-horas-...): Credito, Horas,
+ * Horas cumulativas e SaaS/Produto.
  *
  * Valores monetarios vem "--" sem a permissao de ver valores: `currencyBRL`
  * passa o texto cru. `description` (ate 5000 chars na API) e truncada na
@@ -13,12 +14,19 @@
  * a modalidade, entao a PRESENCA das chaves de valor-hora identifica Credito
  * (mesmo com "--" sem permissao). Rotulos do portal: "Crédito mensal",
  * "Valor adicional mensal", "Valor da hora interna/externa/remota".
+ *
+ * SaaS/Produto (spec 2026-12-09-contratos-saas-produto-itens-do-aditivo): a PRESENCA
+ * de `items` identifica o aditivo; o detalhe troca as linhas de horas pelo bloco de
+ * itens (com teto, `riderItems.js`) seguido do valor mensal "(soma dos itens)", e o
+ * compact/listagem mostram "N itens". `changed_fields` e gravado pela API no aditivo
+ * ANTERIOR (o que mudou no seguinte): rotulo "Mudou no aditivo seguinte".
  */
 
 const { currencyBRL, money, truncate, dateTime, footer } = require('../_shared/format');
 const { escapeCell } = require('../_shared/markdown');
 const { periodLabel, billingLabel } = require('../_shared/contractModality');
 const { discountCell } = require('../_shared/contractShared');
+const { formatRiderItemsBlock, changedFieldsLabel } = require('./riderItems');
 
 const LIST_DESCRIPTION_MAX = 120;
 const DETAIL_DESCRIPTION_MAX = 1000;
@@ -71,8 +79,19 @@ function creditCompactPart(r) {
   return parts.join(' / ') || '—';
 }
 
-/** Trecho compacto da modalidade: valores-hora (Credito) ou horas por ciclo (Horas). */
+/** Aditivo SaaS/Produto: traz a lista `items` (decisao por presenca do campo, como Credito). */
+function isItemsRider(r) {
+  return Array.isArray(r?.items);
+}
+
+function itemsCount(r) {
+  const n = r.items.length;
+  return `${n} ${n === 1 ? 'item' : 'itens'}`;
+}
+
+/** Trecho compacto da modalidade: N itens (SaaS/Produto), valores-hora (Credito) ou horas por ciclo (Horas). */
 function compactModalityPart(r) {
+  if (isItemsRider(r)) return itemsCount(r);
   return isCreditRider(r) ? creditCompactPart(r) : `${riderHours(r)}h`;
 }
 
@@ -110,17 +129,26 @@ function formatRiderListItem(r, verbosity) {
   }
   const desc = shortDescription(r.description, LIST_DESCRIPTION_MAX);
   const flags = r.cancelled ? ' · **aditivo de cancelamento**' : '';
-  const valuesLine = isCreditRider(r)
-    ? `  Crédito mensal ${currencyBRL(r.value)} · desconto ${discountCell(r.discount_type, r.discount_value)} · ${creditListPart(r)} · ` +
-      `vencimento dia ${r.due_day ?? '—'}`
-    : `  Valor ${currencyBRL(r.value)} · desconto ${discountCell(r.discount_type, r.discount_value)} · horas/ciclo ${riderHours(r)} · ` +
-      `hora excedente ${currencyBRL(r.surplus_hour_value)} · vencimento dia ${r.due_day ?? '—'}${accumulationTag(r)}`;
+  const valuesLine = listValuesLine(r);
   const lines = [
     `- **Aditivo ${riderLabel(r)}** (#${r.id ?? '—'}) · ${riderPeriod(r)}${flags}`,
     valuesLine
   ];
   if (desc) lines.push(`  ${escapeCell(desc)}`);
   return `${lines.join('\n')}\n`;
+}
+
+/** Linha de valores da listagem (rich), por modalidade. */
+function listValuesLine(r) {
+  const discount = `desconto ${discountCell(r.discount_type, r.discount_value)}`;
+  if (isItemsRider(r)) {
+    return `  Valor ${currencyBRL(r.value)} (soma dos itens) · ${discount} · ${itemsCount(r)} · vencimento dia ${r.due_day ?? '—'}`;
+  }
+  return isCreditRider(r)
+    ? `  Crédito mensal ${currencyBRL(r.value)} · desconto ${discountCell(r.discount_type, r.discount_value)} · ${creditListPart(r)} · ` +
+      `vencimento dia ${r.due_day ?? '—'}`
+    : `  Valor ${currencyBRL(r.value)} · desconto ${discountCell(r.discount_type, r.discount_value)} · horas/ciclo ${riderHours(r)} · ` +
+      `hora excedente ${currencyBRL(r.surplus_hour_value)} · vencimento dia ${r.due_day ?? '—'}${accumulationTag(r)}`;
 }
 
 /** Horas cumulativas: ciclos de fechamento em que a hora nao usada vale como credito. Vazio fora da modalidade. */
@@ -161,9 +189,9 @@ function riderStatusLines(r) {
 /** Linhas de autoria e descricao (descricao ate DETAIL_DESCRIPTION_MAX, com indicador de corte). */
 function riderMetaLines(r) {
   const lines = [];
-  if (Array.isArray(r.changed_fields) && r.changed_fields.length > 0) {
-    lines.push(`**Campos alterados neste aditivo:** ${r.changed_fields.map(f => escapeCell(String(f))).join(', ')}`);
-  }
+  // A API grava `changed_fields` no aditivo ANTERIOR: o que mudou no aditivo seguinte.
+  const changed = changedFieldsLabel(r.changed_fields);
+  if (changed) lines.push(`**Mudou no aditivo seguinte:** ${changed}`);
   if (r.created_by?.name) lines.push(`**Criado por:** ${escapeCell(r.created_by.name)}`);
   if (r.created_at) lines.push(`**Criado em:** ${dateTime(r.created_at)}`);
   const raw = r.description ? String(r.description) : '';
@@ -187,17 +215,11 @@ function formatRiderDetail(r, { verbosity, heading, contractId } = {}) {
     const editable = r.editable === true ? ' · editável' : '';
     return `${title}\n${riderPeriod(r)} · ${money(r.value, 'compact')} · ${compactModalityPart(r)} · venc. dia ${r.due_day ?? '—'}${editable}`;
   }
-  const credit = isCreditRider(r);
-  const modalityLines = credit
-    ? creditDetailLines(r)
-    : [`**Horas por ciclo de fechamento:** ${riderHours(r)}`, `**Valor da hora excedente:** ${currencyBRL(r.surplus_hour_value)}`];
   return [
     `## ${title}`,
     '',
     `**Vigência:** ${riderPeriod(r)}`,
-    `**${credit ? 'Crédito mensal' : 'Valor mensal'}:** ${currencyBRL(r.value)}`,
-    `**Desconto:** ${discountCell(r.discount_type, r.discount_value)}`,
-    ...modalityLines,
+    ...valueAndModalityLines(r),
     ...(hasAccumulation(r) ? [`**Ciclo de acúmulo de horas:** ${r.accumulation_cycle} fechamento(s) (por quantos fechamentos as horas não usadas podem ser acumuladas)`] : []),
     `**Dia de vencimento:** ${r.due_day ?? '—'}`,
     `**Ciclo de faturamento:** ${periodLabel(r.period_name)}`,
@@ -207,6 +229,23 @@ function formatRiderDetail(r, { verbosity, heading, contractId } = {}) {
     ...riderStatusLines(r),
     ...riderMetaLines(r)
   ].join('\n');
+}
+
+/**
+ * Valor, desconto e linhas da modalidade do detalhe (rich). SaaS/Produto: bloco de
+ * itens no lugar das horas e o valor mensal "(soma dos itens)" logo depois.
+ */
+function valueAndModalityLines(r) {
+  const discount = `**Desconto:** ${discountCell(r.discount_type, r.discount_value)}`;
+  if (isItemsRider(r)) {
+    const block = formatRiderItemsBlock(r.items).trimEnd() || '**Itens:** nenhum';
+    return [block, `**Valor mensal:** ${currencyBRL(r.value)} (soma dos itens)`, discount];
+  }
+  if (isCreditRider(r)) return [`**Crédito mensal:** ${currencyBRL(r.value)}`, discount, ...creditDetailLines(r)];
+  return [
+    `**Valor mensal:** ${currencyBRL(r.value)}`, discount,
+    `**Horas por ciclo de fechamento:** ${riderHours(r)}`, `**Valor da hora excedente:** ${currencyBRL(r.surplus_hour_value)}`
+  ];
 }
 
 /** Cauda de listagem: aviso de compact automatico + rodape (rich), separados por linha em branco. */
@@ -224,6 +263,7 @@ module.exports = {
   riderLabel,
   riderPeriod,
   isCreditRider,
+  isItemsRider,
   formatRiderListItem,
   formatRiderDetail
 };

@@ -11,6 +11,10 @@
  *   obrigatorio; `rider` pode ser null). Os dois corpos tem o mesmo conjunto de
  *   campos.
  *
+ * SaaS/Produto (spec 2026-12-09-contratos-saas-produto-itens-do-aditivo): `rider.items`
+ * (itens do aditivo, validados em `riderItems.js`) no lugar de `rider.value`; os dois
+ * juntos sao recusados (nenhuma modalidade aceita).
+ *
  * So forma e enum sao checados aqui. As regras de calendario (periodo divide o
  * fechamento, ciclo de reajuste divide a vigencia...) NAO sao replicadas: a API
  * responde 422 e o slice traduz.
@@ -162,7 +166,27 @@ const CREATE_REQUIRED = ['name', 'client_id', 'contract_type_id'];
 // So o comum as 3 modalidades (D1 da spec de Credito): o MCP nao conhece a modalidade do
 // contract_type_id sem uma leitura extra; os obrigatorios por modalidade (qtd_hours/
 // surplus_hour_value em Horas, valores-hora em Credito) a API recusa campo a campo (422 traduzido).
-const CREATE_RIDER_REQUIRED = ['start_date', 'period', 'closing_period', 'due_day', 'value'];
+// `value` OU `items` (SaaS/Produto): conferido a parte em `riderValueOrItems`.
+const CREATE_RIDER_REQUIRED = ['start_date', 'period', 'closing_period', 'due_day'];
+
+const VALUE_WITH_ITEMS_ERROR = 'Em SaaS/Produto não envie `value`: o valor do aditivo é a soma de quantidade × valor unitário dos itens.';
+
+/**
+ * `rider.items` (SaaS/Produto) validado, ou `{}` quando ausente. Recusa `value` junto.
+ * Require tardio: `riderItems.js` reusa `checkValue` deste arquivo (dependencia circular).
+ */
+function riderValueOrItems(rawRider, mode) {
+  const hasItems = rawRider.items !== undefined;
+  if (!hasItems) {
+    return mode === 'create' && isBlank(rawRider.value)
+      ? { error: 'Informe `rider.value` (valor mensal; em Crédito, crédito mensal) ou, em SaaS/Produto, `rider.items` (itens do aditivo).' }
+      : {};
+  }
+  if (rawRider.value !== undefined) return { error: VALUE_WITH_ITEMS_ERROR };
+  const { buildRiderItems } = require('./riderItems');
+  const items = buildRiderItems(rawRider.items, { prefix: 'rider.items' });
+  return items.error ? items : { items: items.body };
+}
 
 function buildRider(rawRider, mode) {
   if (rawRider === null && mode === 'full') return { rider: null };
@@ -174,9 +198,11 @@ function buildRider(rawRider, mode) {
     const missing = missingFields(rawRider, CREATE_RIDER_REQUIRED, 'rider.');
     if (missing.length > 0) return { error: `Campos obrigatórios do aditivo ausentes: ${missing.join(', ')}.` };
   }
+  const items = riderValueOrItems(rawRider, mode);
+  if (items.error) return items;
   const picked = pickFields(rawRider, CONTRACT_RIDER_RULES, 'rider.');
   if (picked.error) return picked;
-  return { rider: picked.body };
+  return { rider: items.items ? { ...picked.body, items: items.items } : picked.body };
 }
 
 /**
@@ -206,6 +232,10 @@ function buildContractBody(args, { mode }) {
   return { body };
 }
 
+function riderItemsSchemaLazy(description) {
+  return require('./riderItems').riderItemsSchema(description);
+}
+
 const PERIOD_DESCRIPTION = 'em meses: 1 (mensal), 2 (bimestral), 3 (trimestral), 6 (semestral) ou 12 (anual)';
 
 /** Propriedades de schema compartilhadas por create_contract e update_contract_full. */
@@ -213,7 +243,7 @@ function contractBodySchemaProps() {
   return {
     name: { type: 'string', description: 'Nome do contrato (até 255 caracteres).' },
     client_id: { type: 'number', description: 'ID do cliente (search_client). Precisa estar ativo e no grupo técnico do agente.' },
-    contract_type_id: { type: 'number', description: 'ID do tipo de contrato de modalidade Crédito, Horas ou Horas cumulativas (list_contract_types).' },
+    contract_type_id: { type: 'number', description: 'ID do tipo de contrato de modalidade Crédito, Horas, Horas cumulativas ou SaaS/Produto (list_contract_types).' },
     contract_duration: { type: ['number', 'null'], description: 'Vigência em meses (1 a 120). null = indeterminada (aí rider.duration é obrigatório).' },
     automatic_renewal: { type: 'boolean', description: 'Renovação automática. Horas cumulativas não tem renovação automática: true dá erro (false é aceito).' },
     billing_in_batch: { type: 'boolean', description: 'Faturamento em lote.' },
@@ -222,15 +252,15 @@ function contractBodySchemaProps() {
     technical_observations: { type: 'string', description: 'Observações técnicas (até 5000 caracteres).' },
     rider: {
       type: ['object', 'null'],
-      description: 'Aditivo 1.0 do contrato. Comum às 3 modalidades: start_date, period, closing_period, due_day, value. Horas e Horas cumulativas: qtd_hours e surplus_hour_value (+ accumulation_cycle em Horas cumulativas). Crédito: internal_value, external_value e remote_value (obrigatórios) e tax (opcional); o início é sempre o dia 1 do mês.',
+      description: 'Aditivo 1.0 do contrato (adendo). Comum: start_date, period, closing_period, due_day e value (em SaaS/Produto, items no lugar de value). Horas e Horas cumulativas: qtd_hours e surplus_hour_value (+ accumulation_cycle em Horas cumulativas). Crédito: internal_value, external_value e remote_value (obrigatórios) e tax (opcional); o início é sempre o dia 1 do mês. SaaS/Produto: items (nome, quantidade, valor unitário) e NÃO value; closing_period sempre 1; o início vale o dia enviado (1 a 28).',
       properties: {
-        start_date: { type: 'string', description: 'Início (YYYY-MM-DD). A API usa o dia 1 do mês informado.' },
+        start_date: { type: 'string', description: 'Início (YYYY-MM-DD). Em Crédito, Horas e Horas cumulativas a API usa o dia 1 do mês informado; em SaaS/Produto vale o dia enviado (1 a 28).' },
         duration: { type: 'number', description: 'Ciclo de reajuste em meses (1 a 120). Sem ele, o ciclo é a vigência.' },
         period: { type: 'number', enum: PERIODS, description: `Ciclo de faturamento ${PERIOD_DESCRIPTION}.` },
-        closing_period: { type: 'number', enum: PERIODS, description: `Ciclo de fechamento ${PERIOD_DESCRIPTION}; múltiplo do ciclo de faturamento.` },
+        closing_period: { type: 'number', enum: PERIODS, description: `Ciclo de fechamento ${PERIOD_DESCRIPTION}; múltiplo do ciclo de faturamento. Em SaaS/Produto, sempre 1.` },
         billing: { type: 'number', enum: [1], description: 'Cobrança postecipada (1), a única aceita em Crédito, Horas e Horas cumulativas. Padrão: 1.' },
         due_day: { type: 'number', description: 'Dia de vencimento (1 a 28).' },
-        value: { type: 'number', description: 'Valor mensal (em Crédito: crédito mensal).' },
+        value: { type: 'number', description: 'Valor mensal (em Crédito: crédito mensal). NÃO envie em SaaS/Produto (o valor é a soma dos itens).' },
         discount_value: { type: 'number', description: 'Desconto em valor (R$).' },
         qtd_hours: { type: 'number', description: 'SÓ Horas e Horas cumulativas (obrigatório lá): horas por ciclo de fechamento (maior que zero).' },
         surplus_hour_value: { type: 'number', description: 'SÓ Horas e Horas cumulativas (obrigatório lá): valor da hora excedente (≥ 0).' },
@@ -239,6 +269,7 @@ function contractBodySchemaProps() {
         external_value: { type: 'number', description: 'SÓ Crédito (obrigatório lá): valor da hora externa (≥ 0).' },
         remote_value: { type: 'number', description: 'SÓ Crédito (obrigatório lá): valor da hora remota (≥ 0).' },
         accumulation_cycle: { type: 'number', description: 'SÓ Horas cumulativas (obrigatório lá): ciclo de acúmulo de horas — quantos ciclos de fechamento as horas não usadas valem como crédito. Inteiro de 1 a 120, no máximo o ciclo de reajuste dividido pelo ciclo de fechamento.' },
+        items: riderItemsSchemaLazy('SÓ SaaS/Produto (obrigatório lá, no lugar de value): itens do aditivo, ex.: [{"name":"Licença Pro","qtd":10,"value":30}]. O valor do aditivo é a soma de qtd × value. Na edição completa (update_contract_full), é a lista COMPLETA: item com id é mantido/atualizado, sem id é criado, e item gravado fora da lista seria removido (o MCP só remove com remove_item_ids).'),
         description: { type: 'string', description: 'Descrição do aditivo.' }
       }
     }
@@ -250,6 +281,7 @@ module.exports = {
   CONTRACT_RULES,
   CONTRACT_RIDER_RULES,
   CREATE_RIDER_REQUIRED,
+  VALUE_WITH_ITEMS_ERROR,
   checkValue,
   pickFields,
   missingFields,

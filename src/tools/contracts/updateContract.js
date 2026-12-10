@@ -40,7 +40,7 @@ const {
   contractsLicenseErrorResponse, contractApiErrorResponse, requirePositiveIdField,
   PRE_WRITE_READ_OPTIONS
 } = require('../_shared/contractShared');
-const { translateDetail, uncertainWriteResponse, rateLimitedResponse } = require('../_shared/contractWriteErrors');
+const { translateDetail, uncertainWriteResponse, rateLimitedResponse, unpermittedHint, citesParam } = require('../_shared/contractWriteErrors');
 const { pickFields, CONTRACT_RIDER_RULES } = require('./contractBody');
 
 const UPDATABLE_FIELDS = [
@@ -99,7 +99,7 @@ const MANAGE_PERMISSION_HINT =
 
 const schema = {
   name: 'update_contract',
-  description: 'Editar um contrato individual (PUT parcial — só os campos informados são enviados): cadastro, faturamento e o aditivo vigente. Aceita SOMENTE ID de contrato (o ID de list_contracts kind=contract, linha sem sufixo "· grupo", ou o de get_contract). Grupo de contrato NÃO é editável por esta tool: a API v2 não tem PUT de grupo, e grupo e contrato têm numerações independentes — passar um ID de grupo altera o contrato avulso que tiver o mesmo número. Contrato-membro de grupo Compartilhado também é recusado pela API (422 de modalidade); grupo e membros seguem pelo portal. Campos de cadastro: allow_appointment ("Permitir apontar"; com false, os aditivos do contrato somem de get_ticket_service_types e create_appointment é recusado), permit_appointments_readjustment, automatic_renewal, name e technical_observations. Faturamento: automatic_billing, billing_days_before (0 a 28; obrigatório com automatic_billing true) e billing_in_batch. Com a integração Asaas ativa na organização, ligar automatic_billing exige o cadastro completo do cliente — endereço (create_client_address), CPF/CNPJ e e-mail financeiro (update_client: social_revenue, email_financial) e a integração Asaas do cliente (só pelo portal); sem isso a API recusa e lista o que falta. ATENÇÃO — campos de faturamento e do objeto rider mexem na cobrança do cliente: confirme os valores com o usuário antes de chamar (a resposta mostra o valor anterior ao lado do novo, quando o contrato pôde ser lido antes). Aditivo vigente (objeto rider): due_day (1 a 28), description, value, discount_value e, em Horas, qtd_hours e surplus_hour_value (em Crédito, tax — valor adicional mensal); due_day e description valem mesmo em aditivo já faturado, os valores não. Os valores-hora de Crédito (internal_value, external_value, remote_value) NÃO são editáveis aqui: use update_contract_rider (último aditivo, sem apontamentos) ou create_contract_rider. Antes de mudar rider.due_day, automatic_billing ou billing_days_before, rode preview_contract_billing (prévia sem gravar das parcelas que ficariam com data no passado). Contrato cancelado com data passada só aceita os campos de faturamento; contrato vencido não altera automatic_renewal, allow_appointment nem os valores do aditivo. Para mudar valores a partir de uma data, gere um novo aditivo com create_contract_rider. Só contratos de Horas, Horas cumulativas e Crédito são editáveis pela API. Horas cumulativas não tem renovação automática (automatic_renewal true é recusado, salvo se já estiver gravado assim) e o ciclo de acúmulo não muda aqui (use create_contract_rider). Cada campo alterado grava uma linha no histórico do contrato (get_contract_history, prefixo "[API]"). Requer a permissão "Gerenciar contratos" + Licença Tickets.',
+  description: 'Editar um contrato individual (PUT parcial — só os campos informados são enviados): cadastro, faturamento e o aditivo vigente. Aceita SOMENTE ID de contrato (o ID de list_contracts kind=contract, linha sem sufixo "· grupo", ou o de get_contract). Grupo de contrato NÃO é editável por esta tool: a API v2 não tem PUT de grupo, e grupo e contrato têm numerações independentes — passar um ID de grupo altera o contrato avulso que tiver o mesmo número. Contrato-membro de grupo Compartilhado também é recusado pela API (422 de modalidade); grupo e membros seguem pelo portal. Campos de cadastro: allow_appointment ("Permitir apontar"; com false, os aditivos do contrato somem de get_ticket_service_types e create_appointment é recusado), permit_appointments_readjustment, automatic_renewal, name e technical_observations. Faturamento: automatic_billing, billing_days_before (0 a 28; obrigatório com automatic_billing true) e billing_in_batch. Com a integração Asaas ativa na organização, ligar automatic_billing exige o cadastro completo do cliente — endereço (create_client_address), CPF/CNPJ e e-mail financeiro (update_client: social_revenue, email_financial) e a integração Asaas do cliente (só pelo portal); sem isso a API recusa e lista o que falta. ATENÇÃO — campos de faturamento e do objeto rider mexem na cobrança do cliente: confirme os valores com o usuário antes de chamar (a resposta mostra o valor anterior ao lado do novo, quando o contrato pôde ser lido antes). Aditivo vigente (objeto rider): due_day (1 a 28), description, value, discount_value e, em Horas, qtd_hours e surplus_hour_value (em Crédito, tax — valor adicional mensal); due_day e description valem mesmo em aditivo já faturado, os valores não. Os valores-hora de Crédito (internal_value, external_value, remote_value) NÃO são editáveis aqui: use update_contract_rider (último aditivo, sem apontamentos) ou create_contract_rider. Antes de mudar rider.due_day, automatic_billing ou billing_days_before, rode preview_contract_billing (prévia sem gravar das parcelas que ficariam com data no passado). Contrato cancelado com data passada só aceita os campos de faturamento; contrato vencido não altera automatic_renewal, allow_appointment nem os valores do aditivo. Em SaaS/Produto, o objeto rider aceita só due_day e description (os itens mudam com update_contract_rider, no último aditivo sem faturamento, ou create_contract_rider). Para mudar valores a partir de uma data, gere um novo aditivo com create_contract_rider. Só contratos de Horas, Horas cumulativas, Crédito e SaaS/Produto são editáveis pelo MCP (Livre, Compartilhado e Por atendimento, só pelo portal). Horas cumulativas não tem renovação automática (automatic_renewal true é recusado, salvo se já estiver gravado assim) e o ciclo de acúmulo não muda aqui (use create_contract_rider). Cada campo alterado grava uma linha no histórico do contrato (get_contract_history, prefixo "[API]"). Requer a permissão "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -214,7 +214,7 @@ const UPDATE_422 = [
   },
   {
     key: 'modality', fragment: 'not supported',
-    message: 'Só contratos de **Horas**, **Horas cumulativas** e **Crédito** são editáveis pela API. A modalidade deste contrato não é suportada — edite pelo portal do TiFlux.'
+    message: 'Só contratos de **Horas**, **Horas cumulativas**, **Crédito** e **SaaS/Produto** são editáveis pelo MCP. A modalidade deste contrato não é suportada — edite pelo portal do TiFlux.'
   },
   {
     key: '*', fragment: 'cancelled contract',
@@ -223,6 +223,20 @@ const UPDATE_422 = [
   { key: '*', fragment: 'inactive contract', message: (_m, ctx) => `O contrato${ctx.label} está inativo e não pode ser editado.` },
   { key: '*', fragment: 'no active rider', message: (_m, ctx) => `O contrato${ctx.label} não tem aditivo ativo, então não pode ser editado pela API.` }
 ];
+
+const SAAS_RIDER_HINT =
+  'Em SaaS/Produto, `update_contract` só altera `due_day` e `description` do aditivo. Para itens, use `update_contract_rider` ' +
+  '(último aditivo sem faturamento) ou `create_contract_rider`.';
+
+/**
+ * 400 "found unpermitted parameter". Em SaaS/Produto o PUT /contracts/{id} nao aceita
+ * campo de valor no `rider` (contract.rb `4 => []`): `:value` citado → dica propria
+ * (os itens nao mudam aqui). Demais casos: dica comum das escritas de contrato.
+ */
+function updateBadRequestHint(error) {
+  if (error.includes('unpermitted parameter') && citesParam(error, [':value'])) return `*${SAAS_RIDER_HINT} Nada foi gravado.*`;
+  return unpermittedHint(error);
+}
 
 function apiErrorResult(contractId, response) {
   const errorCode = extractApiErrorCode(response);
@@ -245,6 +259,10 @@ function apiErrorResult(contractId, response) {
       response,
       '*Confira o ID em `list_contracts` (linhas sem "· grupo"). Grupo de contrato não é editável por esta tool.*'
     );
+  }
+
+  if (response.status === 400) {
+    return contractApiErrorResponse(title, response, updateBadRequestHint(String(response.error || '')));
   }
 
   if (response.status === 422) {

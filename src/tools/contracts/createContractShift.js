@@ -33,7 +33,7 @@ const CREATE_PERMISSION_HINT =
 
 const schema = {
   name: 'create_contract_shift',
-  description: 'Cadastrar um deslocamento em um contrato de Crédito, Horas ou Horas cumulativas (cliente = o do contrato): nome (único entre os deslocamentos ativos), valor por deslocamento excedente e quantidade inclusa por período. Os deslocamentos existentes aparecem em get_contract, com o ID (#). Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" (clientes do seu grupo técnico) ou "Gerenciar deslocamentos" + Licença Tickets; alterar e excluir exigem "Gerenciar deslocamentos".',
+  description: 'Cadastrar um deslocamento em um contrato de Crédito, Horas, Horas cumulativas ou SaaS/Produto (cliente = o do contrato): nome (único entre os deslocamentos ativos), valor por deslocamento excedente e quantidade inclusa por período. Os deslocamentos existentes aparecem em get_contract, com o ID (#). Livre, Compartilhado e Por atendimento ainda não são atendidos pelo MCP (use o portal). Requer "Gerenciar contratos" (clientes do seu grupo técnico) ou "Gerenciar deslocamentos" + Licença Tickets; alterar e excluir exigem "Gerenciar deslocamentos".',
   inputSchema: {
     type: 'object',
     properties: {

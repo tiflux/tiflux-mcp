@@ -13,7 +13,7 @@ const { runContractRequest, contractSubresourceNotFoundHint } = require('../_sha
 
 const schema = {
   name: 'delete_contract_file',
-  description: 'Excluir um arquivo anexado a um contrato de Crédito, Horas ou Horas cumulativas. ATENÇÃO — operação irreversível: confirme com o usuário antes de chamar. IDs em list_contract_files. Contrato inativo é recusado. Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Excluir um arquivo anexado a um contrato de Crédito, Horas, Horas cumulativas ou SaaS/Produto. ATENÇÃO — operação irreversível: confirme com o usuário antes de chamar. IDs em list_contract_files. Contrato inativo é recusado. Livre, Compartilhado e Por atendimento ainda não são atendidos pelo MCP (use o portal). Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

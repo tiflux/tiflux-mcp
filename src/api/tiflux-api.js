@@ -868,8 +868,8 @@ class TiFluxAPI {
   }
 
   /** GET /contracts/{contract_id}/riders/{id}. */
-  async getContractRider(contractId, riderId) {
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders/${encodeURIComponent(riderId)}`);
+  async getContractRider(contractId, riderId, requestOptions = {}) {
+    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders/${encodeURIComponent(riderId)}`, 'GET', null, {}, requestOptions);
   }
 
   /** GET /contracts/{contract_id}/riders/{id}/pdf — binario: `data` volta como Buffer em 2xx. */

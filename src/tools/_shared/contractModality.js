@@ -14,29 +14,28 @@
  * sem colisao) para que list_contracts/get_contract/list_contract_types e
  * get_contract_usage compartilhem a mesma funcao modalityLabel().
  *
- * Decisao registrada na spec 2026-10-05-contratos-consumo-e-auditoria (B2):
- * os rotulos Free->Livre e Per ticket->Por atendimento (alinhados ao portal)
- * ficaram como decisao em aberto, nao confirmada no ciclo de /implement —
- * mantidos Gratuito/Por ticket por retrocompatibilidade (ver Itens Descobertos
- * na Validacao do checklist.md da spec).
+ * Rotulos Free->Livre e Per ticket->Por atendimento, alinhados ao portal e as
+ * descriptions do MCP: decisao B2 da spec 2026-10-05-contratos-consumo-e-auditoria,
+ * fechada na D2 da spec 2026-12-09-contratos-saas-produto-itens-do-aditivo
+ * (antes: Gratuito/Por ticket).
  */
 
 // Traducoes PT-BR sem default silencioso: valor desconhecido cai no valor cru da API.
 const MODALITY_LABELS = {
-  Free: 'Gratuito',
+  Free: 'Livre',
   Credit: 'Crédito',
   Shared: 'Compartilhado',
   Hours: 'Horas',
   'Saas/Product': 'SaaS/Produto',
-  'Per ticket': 'Por ticket',
+  'Per ticket': 'Por atendimento',
   'Cumulative Hours': 'Horas cumulativas',
   // snake_case — GET /contracts/{id}/usage (get_contract_usage)
-  free: 'Gratuito',
+  free: 'Livre',
   credit: 'Crédito',
   shared: 'Compartilhado',
   hours: 'Horas',
   recurrent: 'SaaS/Produto',
-  per_ticket: 'Por ticket',
+  per_ticket: 'Por atendimento',
   cumulative_hours: 'Horas cumulativas'
 };
 

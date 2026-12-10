@@ -1,5 +1,5 @@
 /**
- * Slice: create_contract_rider — gera um novo aditivo em contrato de Credito, Horas ou Horas cumulativas.
+ * Slice: create_contract_rider — gera um novo aditivo em contrato de Credito, Horas, Horas cumulativas ou SaaS/Produto.
  *
  * Endpoint: POST /contracts/{contract_id}/riders (via api.createContractRider) → 201.
  * O que nao for enviado e copiado do ultimo aditivo. Tipos:
@@ -12,13 +12,18 @@
  * Reajuste: enviar os valores ja reajustados.
  * Horas cumulativas: `accumulation_cycle` aceito nos tres tipos (unica rota que muda o ciclo).
  * Credito: `tax` e valores-hora (`internal_value`/`external_value`/`remote_value`); a API grava o inicio no dia 1.
+ * SaaS/Produto: `items` e a lista completa do aditivo novo (sem `items`, a API copia os do
+ * ultimo aditivo); `id` opcional aponta um item do ultimo aditivo. Sem guarda D1: o aditivo
+ * anterior nao muda, mas o novo (que cobra daqui em diante) fica so com os itens enviados —
+ * item omitido nao passa para ele. Guarda equivalente aqui e decisao pendente (PR #163).
  */
 
 const { textResponse } = require('../_shared/response');
 const { withValidationResponse } = require('../_shared/errors');
 const { requirePositiveIdField, isObjectPayload } = require('../_shared/contractShared');
 const { runContractRequest, bodyOrThrow } = require('../_shared/contractWriteErrors');
-const { pickFields, CONTRACT_RIDER_RULES, PERIODS } = require('./contractBody');
+const { pickFields, CONTRACT_RIDER_RULES, PERIODS, VALUE_WITH_ITEMS_ERROR } = require('./contractBody');
+const { buildRiderItems, riderItemsSchema, ignoredItemsWarning } = require('./riderItems');
 const { formatRiderDetail, riderLabel } = require('./riderFormat');
 
 const RIDER_TYPES = ['during_contract', 'end_of_cycle', 'due_date_new'];
@@ -59,7 +64,7 @@ const PERIOD_TEXT = `em meses (${PERIODS.join(', ')})`;
 
 const schema = {
   name: 'create_contract_rider',
-  description: 'Gerar um novo aditivo (adendo) em um contrato de Crédito, Horas ou Horas cumulativas. O que não for informado é copiado do último aditivo. Em Crédito, aceita tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota), e o aditivo sempre começa no dia 1 do mês (inclusive em during_contract). Em Horas cumulativas, accumulation_cycle (ciclo de acúmulo de horas) é aceito nos três tipos e é o único jeito de mudar o ciclo. rider_type: "during_contract" = durante a vigência, mesmo número com versão nova (ex.: 1.0 → 1.1), exige start_date (vale o mês; o dia vem do último aditivo); "end_of_cycle" = no fim do ciclo de reajuste, próximo número (ex.: 1.x → 2.0), a partir do dia seguinte ao fim do último aditivo — só quando o ciclo de reajuste é diferente da vigência e antes do vencimento; "due_date_new" = no vencimento do contrato, próximo número, a partir do dia seguinte ao vencimento — aceita contract_duration para a nova vigência (null = indeterminada; omitido = mantém). Para reajuste, envie os valores já reajustados (list_contract_readjustments mostra os pendentes). Contrato cancelado, inativo ou sem aditivo é recusado; contrato vencido só aceita aditivo com reajuste pendente. Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Gerar um novo aditivo (adendo) em um contrato de Crédito, Horas, Horas cumulativas ou SaaS/Produto. O que não for informado é copiado do último aditivo. Em Crédito, aceita tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota), e o aditivo sempre começa no dia 1 do mês (inclusive em during_contract). Em Horas cumulativas, accumulation_cycle (ciclo de acúmulo de horas) é aceito nos três tipos e é o único jeito de mudar o ciclo. Em SaaS/Produto, items é a lista COMPLETA dos itens do aditivo novo (nome, quantidade, valor unitário; não envie value, o valor é a soma); sem items, a API copia os itens do último aditivo; id (opcional) aponta um item do último aditivo. Para "aumenta 2 licenças" ou "passou para 12 usuários": leia os itens atuais com get_contract (último aditivo), mude a quantidade e reenvie a lista completa com os id. rider_type: "during_contract" = durante a vigência, mesmo número com versão nova (ex.: 1.0 → 1.1), exige start_date (vale o mês; o dia vem do último aditivo, inclusive em SaaS/Produto); "end_of_cycle" = no fim do ciclo de reajuste, próximo número (ex.: 1.x → 2.0), a partir do dia seguinte ao fim do último aditivo — só quando o ciclo de reajuste é diferente da vigência e antes do vencimento; "due_date_new" = no vencimento do contrato, próximo número, a partir do dia seguinte ao vencimento — aceita contract_duration para a nova vigência (null = indeterminada; omitido = mantém). Para reajuste, envie os valores já reajustados (list_contract_readjustments mostra os pendentes). Contrato cancelado, inativo ou sem aditivo é recusado; contrato vencido só aceita aditivo com reajuste pendente. Livre e Por atendimento ainda não são gravados pelo MCP; use o portal. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -71,8 +76,9 @@ const schema = {
       period: { type: 'number', enum: PERIODS, description: `Ciclo de faturamento ${PERIOD_TEXT}.` },
       closing_period: { type: 'number', enum: PERIODS, description: `Ciclo de fechamento ${PERIOD_TEXT}.` },
       due_day: { type: 'number', description: 'Dia de vencimento (1 a 28).' },
-      value: { type: 'number', description: 'Valor mensal (≥ 0; em Crédito: crédito mensal).' },
+      value: { type: 'number', description: 'Valor mensal (≥ 0; em Crédito: crédito mensal). NÃO envie em SaaS/Produto (o valor é a soma dos itens).' },
       discount_value: { type: 'number', description: 'Desconto em valor (≥ 0).' },
+      items: riderItemsSchema('SÓ SaaS/Produto: lista COMPLETA dos itens do aditivo novo, ex.: [{"id":881,"name":"Licença Pro","qtd":12,"value":30}]. Sem items, copia os do último aditivo. id (opcional) = item do último aditivo (get_contract mostra "#id"); sem id, o item é novo.'),
       qtd_hours: { type: 'number', description: 'SÓ Horas e Horas cumulativas: horas por ciclo de fechamento (> 0).' },
       surplus_hour_value: { type: 'number', description: 'SÓ Horas e Horas cumulativas: valor da hora excedente (≥ 0).' },
       tax: { type: 'number', description: 'SÓ Crédito: valor adicional mensal (≥ 0).' },
@@ -107,6 +113,14 @@ function typeSpecificFields(args, riderType) {
   return { body: extra };
 }
 
+/** `items` (SaaS/Produto) → `{ items }`, ou `{}` sem o campo. `value` junto e recusado. */
+function optionalItems(args) {
+  if (args.items === undefined) return { body: {} };
+  if (args.value !== undefined) return { error: VALUE_WITH_ITEMS_ERROR };
+  const items = buildRiderItems(args.items);
+  return items.error ? items : { body: { items: items.body } };
+}
+
 function buildRiderBody(args) {
   if (!RIDER_TYPES.includes(args.rider_type)) {
     return { error: `\`rider_type\` inválido: use ${RIDER_TYPES.join(', ')} (recebido ${JSON.stringify(args.rider_type ?? null)}).` };
@@ -115,7 +129,9 @@ function buildRiderBody(args) {
   if (specific.error) return specific;
   const rest = pickFields(args, NEW_RIDER_RULES);
   if (rest.error) return rest;
-  return { body: { rider_type: args.rider_type, ...specific.body, ...rest.body } };
+  const items = optionalItems(args);
+  if (items.error) return items;
+  return { body: { rider_type: args.rider_type, ...specific.body, ...rest.body, ...items.body } };
 }
 
 async function execute(args, ctx) {
@@ -127,7 +143,7 @@ async function execute(args, ctx) {
     onSuccess: (response) => {
       const rider = isObjectPayload(response.data) ? response.data : {};
       const heading = `✅ Aditivo ${riderLabel(rider)} (#${rider.id ?? '—'}) criado no contrato #${contractId}`;
-      return textResponse(formatRiderDetail(rider, { verbosity: ctx.verbosity, heading }));
+      return textResponse(`${formatRiderDetail(rider, { verbosity: ctx.verbosity, heading })}${ignoredItemsWarning(body.items, rider)}`);
     }
   });
 }

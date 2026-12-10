@@ -34,10 +34,11 @@ const {
   discountCell, formatBilling, formatConsumptionReminder, lastRiderHeaderLines, contractNotFoundHint,
   contractExtrasLines, formatContractExtrasCompact
 } = require('../_shared/contractShared');
+const { formatRiderItemsBlock } = require('./riderItems');
 
 const schema = {
   name: 'get_contract',
-  description: 'Buscar o detalhe de um contrato individual (nao-Compartilhado) pelo ID: nome, cliente, tipo de contrato (nome + modalidade), situação (ativo/inativo/expirado/cancelado/cancelamento agendado, faturado, com apontamentos), expiração, duração, renovação automática, permite apontar (se o contrato aceita apontamento: com "Não", os aditivos dele somem de get_ticket_service_types e create_appointment é recusado), permite apontamento pendente de reajuste, faturamento (automático com N dias, ou em lote), lembretes de consumo (um alerta por linha: escopo contrato e/ou deslocamentos, percentuais e e-mails), observações técnicas, datas de criação/atualização e o último aditivo (número, versão, vencimento, valor, desconto, descrição, período de fechamento, periodicidade, cobrança, e campos específicos por modalidade quando presentes no payload — franquia de horas e valor da hora excedente em Horas/Horas cumulativas, franquia de atendimentos em Por atendimento, crédito mensal, valor adicional mensal e valor da hora interna/externa/remota em Crédito, limite de equipamentos em Livre — e itens, quando aplicável). Também traz avisos de vencimento e reajuste (e-mail, dias antes), deslocamentos ativos (valor e quantidade inclusa no período; valor "--" sem a permissão de valores), anexos (nome, tipo, tamanho e link temporário) e a modalidade de faturamento quando difere do tipo atual. O detalhe só traz o ÚLTIMO aditivo — para aditivos anteriores (valor e início de cada um, inclusive os excluídos), use get_contract_history. Para saber quanto do contrato já foi consumido e o saldo por ciclo de faturamento, use get_contract_usage. Atenção: um contrato que é MEMBRO de um grupo de contrato (modalidade Compartilhado) responde 404 aqui mesmo que o ID exista — use get_contract_group nesse caso (o campo `kind` de list_contracts indica qual rota usar: "contract" → get_contract, "contract_group" → get_contract_group). Campos monetários do aditivo vêm "--" sem a permissão "Visualizar valores dos tickets". Requer permissão "Visualizar contratos" + Licença Tickets.',
+  description: 'Buscar o detalhe de um contrato individual (nao-Compartilhado) pelo ID: nome, cliente, tipo de contrato (nome + modalidade), situação (ativo/inativo/expirado/cancelado/cancelamento agendado, faturado, com apontamentos), expiração, duração, renovação automática, permite apontar (se o contrato aceita apontamento: com "Não", os aditivos dele somem de get_ticket_service_types e create_appointment é recusado), permite apontamento pendente de reajuste, faturamento (automático com N dias, ou em lote), lembretes de consumo (um alerta por linha: escopo contrato e/ou deslocamentos, percentuais e e-mails), observações técnicas, datas de criação/atualização e o último aditivo (número, versão, vencimento, valor, desconto, descrição, período de fechamento, periodicidade, cobrança, e campos específicos por modalidade quando presentes no payload — franquia de horas e valor da hora excedente em Horas/Horas cumulativas, franquia de atendimentos em Por atendimento, crédito mensal, valor adicional mensal e valor da hora interna/externa/remota em Crédito, limite de equipamentos em Livre — e itens em SaaS/Produto: nome, "#id", quantidade, valor unitário, total e o que mudou no aditivo seguinte). Contratos de Crédito, Horas, Horas cumulativas e SaaS/Produto são graváveis pelo MCP (create_contract, update_contract, create_contract_rider etc.); Livre, Compartilhado e Por atendimento, só pelo portal. Também traz avisos de vencimento e reajuste (e-mail, dias antes), deslocamentos ativos (valor e quantidade inclusa no período; valor "--" sem a permissão de valores), anexos (nome, tipo, tamanho e link temporário) e a modalidade de faturamento quando difere do tipo atual. O detalhe só traz o ÚLTIMO aditivo — para aditivos anteriores (valor e início de cada um, inclusive os excluídos), use get_contract_history. Para saber quanto do contrato já foi consumido e o saldo por ciclo de faturamento, use get_contract_usage. Atenção: um contrato que é MEMBRO de um grupo de contrato (modalidade Compartilhado) responde 404 aqui mesmo que o ID exista — use get_contract_group nesse caso (o campo `kind` de list_contracts indica qual rota usar: "contract" → get_contract, "contract_group" → get_contract_group). Campos monetários do aditivo vêm "--" sem a permissão "Visualizar valores dos tickets". Requer permissão "Visualizar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -67,16 +68,9 @@ function allowAppointmentLabel(value) {
   return '—';
 }
 
+/** Itens do ultimo aditivo (SaaS/Produto): linha com ID e `changed_fields`, teto `ITEMS_BUDGET`. */
 function formatRiderItems(items) {
-  const list = items || [];
-  if (list.length === 0) return '';
-  const lines = list.map(i => {
-    const qtd = i.qtd ?? '—';
-    const unit = currencyBRL(i.value);
-    const total = currencyBRL(i.total_value);
-    return `  - ${i.name || '—'} (#${i.id}) · qtd ${qtd} · unitário ${unit} · total ${total}`;
-  });
-  return `- Itens:\n${lines.join('\n')}\n`;
+  return formatRiderItemsBlock(items, { title: '- Itens:', indent: '  ' });
 }
 
 /** `qtd_hours_decimal` com 1 casa e vírgula (ex: 30 → "30,0 h") — franquia da API costuma vir redonda. */

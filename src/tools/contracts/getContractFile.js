@@ -14,7 +14,7 @@ const { fileMeta, cleanUrl, URL_VALIDITY_NOTE } = require('./listContractFiles')
 
 const schema = {
   name: 'get_contract_file',
-  description: 'Buscar um arquivo anexado a um contrato de Crédito, Horas ou Horas cumulativas: nome, tipo, tamanho e link assinado para download (válido por 72 h). IDs em list_contract_files. Livre, Compartilhado, SaaS/Produto e Por atendimento ainda não são atendidos pela API. Contrato inativo ou membro de grupo responde "não encontrado". Requer "Visualizar contratos" ou "Gerenciar contratos" + Licença Tickets.',
+  description: 'Buscar um arquivo anexado a um contrato de Crédito, Horas, Horas cumulativas ou SaaS/Produto: nome, tipo, tamanho e link assinado para download (válido por 72 h). IDs em list_contract_files. Livre, Compartilhado e Por atendimento ainda não são atendidos pelo MCP (use o portal). Contrato inativo ou membro de grupo responde "não encontrado". Requer "Visualizar contratos" ou "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

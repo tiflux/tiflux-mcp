@@ -32,6 +32,7 @@ const { paginationSchemaProperties } = require('../_shared/schemaProps');
 const { parseIntStrict, ValidationError, isRealDate } = require('../_shared/validators');
 const { escapeCell } = require('../_shared/markdown');
 const { contractsLicenseErrorResponse, contractApiErrorResponse, pageBeyondEndMessage } = require('../_shared/contractShared');
+const { unitBRL } = require('./riderItems');
 
 /**
  * Coluna Tipo: `Nome (#id)` para seguir direto para list_contract_types ou para o
@@ -74,7 +75,7 @@ const RIDER_FIELDS = [
 
 const schema = {
   name: 'list_contract_readjustments',
-  description: 'Quadro de reajuste de contratos (somente leitura): lista contratos e grupos de contrato cujo aditivo vigente encerra até o fim do mês de `date`, com os valores desse aditivo — a base do cálculo do reajuste. Use para perguntas como "quais contratos entram em reajuste até novembro e com que valor base?". Retorna tabela com ID ("<id> · grupo" para grupo de contrato — IDs de grupo e de contrato são independentes), Nome, Cliente, Tipo ("Nome (#id)" — o ID do tipo serve para list_contract_types e para o filtro contract_type_id), Modalidade (texto como a API devolve), Fim do aditivo, Valor e Valor adicional (valor adicional mensal; e Expiração, só quando alguma linha tiver); depois, um bloco por linha só com os campos da modalidade diferentes de zero (hora excedente, atendimento excedente, valor da hora externa/interna/remota, equipamento adicional), os itens do aditivo (SaaS/Produto) e, nos grupos, os contratos-membro. `date` é obrigatório no formato YYYY-MM-DD (ex: "2026-11-30"). Filtros opcionais: client_ids (IDs separados por vírgula) e contract_type_id. limit/offset: 1-200 (padrão 20); página além do fim avisa qual é a última. Valores vêm "--" sem a permissão "Visualizar valores dos tickets". Requer a permissão "Faturar serviços avulsos e contratos" (a mesma de get_billings_history, não a de contratos) + Licença Tickets; varre a organização inteira.',
+  description: 'Quadro de reajuste de contratos (somente leitura): lista contratos e grupos de contrato cujo aditivo vigente encerra até o fim do mês de `date`, com os valores desse aditivo — a base do cálculo do reajuste. Use para perguntas como "quais contratos entram em reajuste até novembro e com que valor base?". Retorna tabela com ID ("<id> · grupo" para grupo de contrato — IDs de grupo e de contrato são independentes), Nome, Cliente, Tipo ("Nome (#id)" — o ID do tipo serve para list_contract_types e para o filtro contract_type_id), Modalidade (texto como a API devolve), Fim do aditivo, Valor e Valor adicional (valor adicional mensal; e Expiração, só quando alguma linha tiver); depois, um bloco por linha só com os campos da modalidade diferentes de zero (hora excedente, atendimento excedente, valor da hora externa/interna/remota, equipamento adicional), os itens do aditivo (SaaS/Produto: nome, "#id", quantidade, valor unitário e total — copie id, qtd e unitário para o items do readjust_contracts) e, nos grupos, os contratos-membro. `date` é obrigatório no formato YYYY-MM-DD (ex: "2026-11-30"). Filtros opcionais: client_ids (IDs separados por vírgula) e contract_type_id. limit/offset: 1-200 (padrão 20); página além do fim avisa qual é a última. Valores vêm "--" sem a permissão "Visualizar valores dos tickets". Requer a permissão "Faturar serviços avulsos e contratos" (a mesma de get_billings_history, não a de contratos) + Licença Tickets; varre a organização inteira.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -166,6 +167,11 @@ function limitedList(label, entries) {
   return `${label}: ${shown}${more}`;
 }
 
+/** " #881" (ID do item, que o readjust_contracts exige) ou '' sem ID. */
+function itemIdTag(item) {
+  return item.id === null || item.id === undefined ? '' : ` #${item.id}`;
+}
+
 function renderDetail(r) {
   const parts = RIDER_FIELDS
     .filter(([field]) => isNonZero(r.rider?.[field]))
@@ -173,7 +179,7 @@ function renderDetail(r) {
   const items = r.items || [];
   if (items.length > 0) {
     parts.push(limitedList('itens', items.map(i =>
-      `${i.name || '—'} (qtd ${i.qtd ?? '—'} · unitário ${currencyBRL(i.value)} · total ${currencyBRL(i.total_value)})`
+      `${i.name || '—'}${itemIdTag(i)} (qtd ${i.qtd ?? '—'} · unitário ${unitBRL(i.value)} · total ${currencyBRL(i.total_value)})`
     )));
   }
   const members = r.contracts || [];

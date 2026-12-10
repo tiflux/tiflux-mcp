@@ -1,11 +1,17 @@
 /**
- * Slice: readjust_contracts — reajuste em lote de contratos de Credito, Horas ou Horas cumulativas.
+ * Slice: readjust_contracts — reajuste em lote de contratos de Credito, Horas, Horas cumulativas ou SaaS/Produto.
  *
  * Endpoint: POST /contracts/readjustments (via api.readjustContracts) → 200
  * `{contracts_readjusted:[{id}], unadjusted_contracts:[{id,name,client,error}]}`.
  * `rider_id` e o `rider.id` de GET /contracts/readjustments
  * (list_contract_readjustments). Um contrato que nao pode ser reajustado nao
  * derruba o lote. Ate 200 contratos.
+ *
+ * SaaS/Produto (spec 2026-12-09-contratos-saas-produto-itens-do-aditivo): `items`
+ * por contrato, EXATAMENTE os itens do ultimo aditivo (`id`, `qtd`, `value`; o nome
+ * vem do aditivo), sem `value`. Com `percentage`, a API reajusta cada unitario.
+ * O motivo de `unadjusted_contracts` vem como objeto `{campo: [mensagens]}`; sai
+ * como "campo: mensagem", com dica em pt-BR para os motivos de itens.
  */
 
 const { textResponse } = require('../_shared/response');
@@ -14,7 +20,8 @@ const { renderUnpagedList, listVerbosity } = require('../_shared/format');
 const { escapeCell } = require('../_shared/markdown');
 const { isObjectPayload } = require('../_shared/contractShared');
 const { runContractRequest, bodyOrThrow } = require('../_shared/contractWriteErrors');
-const { pickFields } = require('./contractBody');
+const { pickFields, VALUE_WITH_ITEMS_ERROR } = require('./contractBody');
+const { buildRiderItems, riderItemsSchema } = require('./riderItems');
 const { listTail } = require('./riderFormat');
 
 const MAX_CONTRACTS = 200;
@@ -44,7 +51,7 @@ const READJUST_PERMISSION_HINT =
 
 const schema = {
   name: 'readjust_contracts',
-  description: 'Reajustar contratos de Crédito, Horas ou Horas cumulativas em lote (até 200). Para cada contrato informe id e rider_id (o ID do aditivo pendente de reajuste, de list_contract_readjustments) e, opcionalmente, os valores: value (valor mensal; em Crédito, crédito mensal) e, em Horas e Horas cumulativas, surplus_hour_value; em Crédito, tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota). Com percentage (0 a 1000), a API aplica o percentual; sem ele, grava os valores enviados como vieram. description vai para o aditivo de reajuste. Um contrato que não puder ser reajustado não derruba o lote: a resposta lista os reajustados e os não reajustados, com o motivo. Cuidado com value 0 ou valor-hora 0: pode zerar a mensalidade ou o valor da hora (a resposta destaca). ATENÇÃO — gera aditivos de reajuste: confirme a lista e os valores com o usuário antes de chamar. Requer "Faturar serviços avulsos e contratos" ou "Gerenciar contratos" + Licença Tickets.',
+  description: 'Reajustar contratos de Crédito, Horas, Horas cumulativas ou SaaS/Produto em lote (até 200). Para cada contrato informe id e rider_id (o ID do aditivo pendente de reajuste, de list_contract_readjustments) e, opcionalmente, os valores: value (valor mensal; em Crédito, crédito mensal) e, em Horas e Horas cumulativas, surplus_hour_value; em Crédito, tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota). Em SaaS/Produto, items é OBRIGATÓRIO e deve trazer EXATAMENTE os itens do último aditivo, cada um uma vez, com id, qtd e value (valor unitário) — copie de list_contract_readjustments, que mostra "#id" em cada item — e NÃO envie value (o valor do aditivo é a soma dos itens). Com percentage (0 a 1000), a API aplica o percentual (em SaaS/Produto, a cada valor unitário enviado); sem ele, grava os valores enviados como vieram. description vai para o aditivo de reajuste. Um contrato que não puder ser reajustado não derruba o lote: a resposta lista os reajustados e os não reajustados, com o motivo. Cuidado com value 0 ou valor-hora 0: pode zerar a mensalidade ou o valor da hora (a resposta destaca). ATENÇÃO — gera aditivos de reajuste: confirme a lista e os valores com o usuário antes de chamar. Requer "Faturar serviços avulsos e contratos" ou "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -61,7 +68,8 @@ const schema = {
             tax: { type: 'number', description: 'Crédito: novo valor adicional mensal.' },
             internal_value: { type: 'number', description: 'Crédito: novo valor da hora interna.' },
             external_value: { type: 'number', description: 'Crédito: novo valor da hora externa.' },
-            remote_value: { type: 'number', description: 'Crédito: novo valor da hora remota.' }
+            remote_value: { type: 'number', description: 'Crédito: novo valor da hora remota.' },
+            items: riderItemsSchema('SÓ SaaS/Produto (obrigatório lá): exatamente os itens do último aditivo, cada um uma vez, ex.: [{"id":881,"qtd":12,"value":30}] — copie id, qtd e value de list_contract_readjustments. Com percentage, value é o unitário antes do reajuste.', { withName: false, requireId: true })
           },
           required: ['id', 'rider_id']
         }
@@ -72,6 +80,14 @@ const schema = {
     required: ['contracts']
   }
 };
+
+/** `items` (SaaS/Produto) de um contrato do lote → `{ items }`, ou `{}` sem o campo. */
+function readjustItems(raw, prefix) {
+  if (raw.items === undefined) return { body: {} };
+  if (raw.value !== undefined) return { error: `\`${prefix}value\`: ${VALUE_WITH_ITEMS_ERROR}` };
+  const r = buildRiderItems(raw.items, { prefix: `${prefix}items`, requireId: true, withName: false });
+  return r.error ? r : { body: { items: r.body } };
+}
 
 function buildItems(list) {
   if (!Array.isArray(list) || list.length === 0) return { error: '`contracts` deve ser uma lista com ao menos 1 contrato ({ id, rider_id }).' };
@@ -84,7 +100,9 @@ function buildItems(list) {
     }
     const r = pickFields(raw, ITEM_RULES, prefix);
     if (r.error) return r;
-    items.push(r.body);
+    const riderItems = readjustItems(raw, prefix);
+    if (riderItems.error) return riderItems;
+    items.push({ ...r.body, ...riderItems.body });
   }
   return { body: items };
 }
@@ -97,10 +115,30 @@ function buildBody(args) {
   return { body: { ...top.body, contracts: items.body } };
 }
 
+/** Dicas dos motivos de itens (SaaS/Produto). `key` = campo do motivo, `fragment` = trecho em ingles. */
+const UNADJUSTED_HINTS = [
+  { key: 'items', fragment: 'is invalid', hint: 'envie exatamente os itens do último aditivo, cada um uma vez, copiados de list_contract_readjustments' },
+  { key: 'items', fragment: 'at least 1 registered item', hint: 'contrato SaaS/Produto exige `items`' },
+  { key: 'items', fragment: 'must be blank', hint: '`items` só em SaaS/Produto' },
+  { key: 'value', fragment: 'must be blank', hint: 'em SaaS/Produto não envie `value`' }
+];
+
+/** Motivo `{campo: [msgs]}` (ou texto) → "campo: msg (dica)"; partes separadas por "; ". */
+function unadjustedReason(error) {
+  if (error === null || error === undefined || error === '') return '—';
+  if (typeof error !== 'object') return String(error);
+  const parts = Object.entries(error).flatMap(([field, raw]) => [raw].flat().map(msg => {
+    const text = typeof msg === 'object' && msg !== null ? JSON.stringify(msg) : String(msg);
+    const hit = UNADJUSTED_HINTS.find(h => h.key === field && text.includes(h.fragment));
+    return hit ? `${field}: ${text} (${hit.hint})` : `${field}: ${text}`;
+  }));
+  return parts.join('; ') || '—';
+}
+
 function formatUnadjusted(c, verbosity) {
   const name = escapeCell(c.name || '—');
   const client = typeof c.client === 'object' && c.client ? c.client.name : c.client;
-  const error = escapeCell(String(c.error ?? '—'));
+  const error = escapeCell(unadjustedReason(c.error));
   if (verbosity === 'compact') return `#${c.id ?? '—'} ${name} | ${error}\n`;
   const clientPart = client ? ' · ' + escapeCell(String(client)) : '';
   return `- **${name}** (#${c.id ?? '—'})${clientPart} — ${error}\n`;
@@ -157,4 +195,4 @@ async function execute(args, ctx) {
   });
 }
 
-module.exports = { name: schema.name, schema, execute: withValidationResponse('Erro no reajuste em lote', execute), MAX_CONTRACTS };
+module.exports = { name: schema.name, schema, execute: withValidationResponse('Erro no reajuste em lote', execute), MAX_CONTRACTS, unadjustedReason };
