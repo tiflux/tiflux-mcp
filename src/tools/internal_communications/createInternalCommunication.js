@@ -18,6 +18,7 @@ const { requireField, requireTicketNumber, normalizeTicketNumber } = require('..
 const { markdownToHtml } = require('../_shared/markdownToHtml');
 const { validateBase64Files, filesBase64SchemaProperty, tooManyFilesError, MAX_BASE64_BYTES_25MB } = require('../_shared/fileValidation');
 const { dateTime } = require('../_shared/format');
+const { formatFileSize, stripHtml, decodeHtmlEntities } = require('../_shared/markdown');
 
 const MAX_FILES = 10;
 
@@ -89,13 +90,15 @@ async function execute(args, { api }) {
     if (communication.files && communication.files.length > 0) {
       filesInfo = `\n**📎 Arquivos anexados:** ${communication.files_count} arquivo(s)\n`;
       communication.files.forEach((file, index) => {
-        const fileSize = file.size ? `(${Math.round(file.size / 1024)}KB)` : '';
+        const fileSize = file.size ? `(${formatFileSize(file.size)})` : '';
         filesInfo += `${index + 1}. **${file.file_name}** ${fileSize}\n`;
       });
     }
 
     const communicationText = communication.text
-      ? communication.text.replace(/<[^>]*>/g, '').substring(0, 200)
+      // strip → decode (mesma ordem do trecho de list_internal_communications): `&lt;`/`&gt;`
+      // digitados saem como `<`/`>` e o regex /<[^>]*>/g (S5852) sai do caminho
+      ? decodeHtmlEntities(stripHtml(communication.text)).substring(0, 200)
       : 'Comunicação criada';
 
     return textResponse(

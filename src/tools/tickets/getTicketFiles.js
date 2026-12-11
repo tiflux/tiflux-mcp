@@ -18,9 +18,12 @@ const { paginationSchemaProperties } = require('../_shared/schemaProps');
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 200;
 
+/** Arquivos de comunicacao interna e de resposta ficam em outros recursos da API (nao em /files). Vai no rodape de toda resposta. */
+const OTHER_FILES_HINT = '*Arquivos de comunicações internas e de respostas não aparecem aqui: veja list_internal_communications (baixe com get_internal_communication) e list_ticket_answers (baixe com get_ticket_answer).*';
+
 const schema = {
   name: 'get_ticket_files',
-  description: 'Buscar arquivos anexados a um ticket específico no TiFlux: nome, tipo, tamanho e URL de cada arquivo. Paginado (padrão: 200 por página) e com o total de arquivos do ticket ("N de TOTAL").',
+  description: 'Buscar arquivos anexados a um ticket específico no TiFlux: nome, tipo, tamanho e URL de cada arquivo. Paginado (padrão: 200 por página) e com o total de arquivos do ticket ("N de TOTAL"). Não inclui arquivos de comunicações internas nem de respostas: quando o pedido for "anexos do ticket", veja também list_internal_communications (mostra quantos arquivos cada comunicação tem; baixe com get_internal_communication) e list_ticket_answers (mostra quais respostas têm arquivos; baixe com get_ticket_answer).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -54,7 +57,7 @@ function formatFilesList(ticketNumber, files, verbosity, { offset = 1, limit = D
     truncatedHead: (shown) => `**📎 Arquivos do Ticket #${ticketNumber}** (${cutCountLabel(shown, total, files.length, 'arquivos')})\n\n`,
     parts: files.map(fileBlock),
     pagination: pagination({ offset, limit, count: files.length, total, unit: 'arquivos' }, v),
-    tail: footerStr ? `\n${footerStr}` : '',
+    tail: `\n${OTHER_FILES_HINT}\n` + (footerStr ? `\n${footerStr}` : ''),
     offset, limit, unit: 'arquivos', verbosity: v, total
   });
 }
@@ -85,7 +88,7 @@ async function execute(args, { api, verbosity }) {
         : `*Nenhum arquivo anexado neste ticket.*`;
       return textResponse(
         `**📎 Arquivos do Ticket #${ticket_number}**\n\n` +
-        `${beyond}\n\n` +
+        `${beyond}\n\n${OTHER_FILES_HINT}\n\n` +
         `${footer(verbosity)}`
       );
     }

@@ -11,6 +11,7 @@ const { requireTicketNumber, requirePathIdField } = require('../_shared/validato
 const { isTicketNotFoundDetail, notFoundDetailText, TICKET_NOT_FOUND_HINT } = require('../_shared/ticketSubresourceErrors');
 const { htmlToMarkdown } = require('../_shared/htmlToMarkdown');
 const { footer, dateTime, RESPONSE_ITEM_BUDGET } = require('../_shared/format');
+const { formatFileSize } = require('../_shared/markdown');
 const { answerOriginLabel } = require('./listTicketAnswers');
 
 /** Texto da resposta em Markdown (H32), com teto de RESPONSE_ITEM_BUDGET e aviso. */
@@ -88,7 +89,7 @@ async function execute(args, { api, verbosity }) {
       filesSection = `\n\n**📎 Arquivos Anexados (${answer.files.length}):**\n`;
       answer.files.forEach((file, idx) => {
         const fileName = file.file_name || file.filename || `arquivo-${idx + 1}`;
-        const fileSize = file.size ? ` (${Math.round(file.size / 1024)} KB)` : '';
+        const fileSize = file.size ? ` (${formatFileSize(file.size)})` : '';
         const fileType = file.content_type ? ` — ${file.content_type}` : '';
         // So renderiza como link clicavel URLs http(s) — file.url vem da API,
         // mas o conteudo pode ter origem no cliente (anexo de resposta).

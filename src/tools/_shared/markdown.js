@@ -9,11 +9,13 @@
  * Portado do helper original em src/handlers/tickets.js (formatFileSize).
  */
 function formatFileSize(bytes) {
-  if (bytes === 0) return '0 Bytes';
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return 'N/A';
+  if (n === 0) return '0 Bytes';
   const k = 1024;
   const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
-  return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+  const i = Math.max(0, Math.min(Math.floor(Math.log(n) / Math.log(k)), sizes.length - 1));
+  return Math.round(n / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
 }
 
 /**
@@ -41,6 +43,47 @@ function stripHtml(text) {
   return out;
 }
 
+const NAMED_ENTITIES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
+/**
+ * Code point que nao vira caractere no decode (a entidade fica como veio): controles
+ * C0/C1 (exceto \t \n \r), zero-width/marcas LRM-RLM (U+200B-200F), embeddings e
+ * overrides bidi (U+202A-202E, U+2066-2069) e surrogates soltos (U+D800-DFFF).
+ * Evita texto invertido/oculto no contexto do modelo vindo de conteudo de usuario.
+ */
+function isUnsafeCodePoint(code) {
+  if (code === 0x09 || code === 0x0A || code === 0x0D) return false;
+  return code < 0x20
+    || (code >= 0x7F && code <= 0x9F)
+    || (code >= 0x200B && code <= 0x200F)
+    || (code >= 0x202A && code <= 0x202E)
+    || (code >= 0x2066 && code <= 0x2069)
+    || (code >= 0xD800 && code <= 0xDFFF);
+}
+
+/**
+ * Decodifica as entidades HTML comuns que sobram depois do stripHtml
+ * (&nbsp;, &gt;, &amp;, &#39;, &#x27;...). Entidade desconhecida ou numerica perigosa
+ * (ver isUnsafeCodePoint) fica como veio.
+ * Num trecho de texto puro (lido por LLM, nao renderizado), use stripHtml → decodeHtmlEntities
+ * e NAO strip de novo: `&lt;`/`&gt;` decodificados sao texto do usuario (`se x < 10 e y > 5`,
+ * `<seu-email>`); um 2o strip apagaria o que fica entre eles. Uma tag escrita como entidade
+ * (`&lt;img onerror=...&gt;`) sai como texto literal, sem efeito para quem nao renderiza HTML.
+ */
+function decodeHtmlEntities(text) {
+  if (!text) return '';
+  return String(text).replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,6});/gi, (match, body) => {
+    if (body[0] === '#') {
+      const code = body[1] === 'x' || body[1] === 'X'
+        ? Number.parseInt(body.slice(2), 16)
+        : Number.parseInt(body.slice(1), 10);
+      return code > 0 && code <= 0x10FFFF && !isUnsafeCodePoint(code) ? String.fromCodePoint(code) : match;
+    }
+    const named = NAMED_ENTITIES[body.toLowerCase()];
+    return named === undefined ? match : named;
+  });
+}
+
 /**
  * Sanitiza um valor para uso como celula de tabela Markdown.
  *
@@ -55,4 +98,4 @@ function escapeCell(value) {
     .trim();
 }
 
-module.exports = { formatFileSize, stripHtml, escapeCell };
+module.exports = { formatFileSize, stripHtml, decodeHtmlEntities, escapeCell };

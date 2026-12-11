@@ -12,7 +12,7 @@ const { errorResponse, toolErrorResponse, withValidationResponse } = require('..
 const { requireTicketNumber } = require('../_shared/validators');
 const { footer, pagination, dateTime, pageCountLabel } = require('../_shared/format');
 const { paginationSchemaProperties } = require('../_shared/schemaProps');
-const { stripHtml } = require('../_shared/markdown');
+const { stripHtml, decodeHtmlEntities } = require('../_shared/markdown');
 
 const FILES_HINT = ' (use get_internal_communication para baixar)';
 
@@ -55,10 +55,12 @@ function markImages(html) {
   return out;
 }
 
-/** Trecho em texto puro (150 chars), com [imagem] no lugar de cada imagem colada. */
+/** Trecho em texto puro (150 chars), com [imagem] no lugar de cada imagem colada e entidades (&nbsp;, &gt;) decodificadas. */
 function communicationExcerpt(html) {
   if (!html) return 'Conteúdo não disponível';
-  let content = stripHtml(markImages(String(html))).replace(/\s+/g, ' ').trim();
+  // strip → decode (sem 2o strip): `&lt;`/`&gt;` decodificados sao texto do usuario
+  // (`se x &lt; 10 e y &gt; 5`); re-strip apagaria o que fica entre eles. Trecho e texto para LLM.
+  let content = decodeHtmlEntities(stripHtml(markImages(String(html)))).replace(/\s+/g, ' ').trim();
   if (content.length > 150) content = content.substring(0, 150) + '...';
   return content;
 }

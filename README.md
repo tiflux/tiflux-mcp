@@ -1859,6 +1859,8 @@ Create a new internal communication in a ticket.
 
 **Fixed in v2.50.1:** `Criada em` in the success response now shows the creation date/time in Brasília time (previously the raw ISO string from the API, e.g. `2026-10-01T14:50:45Z`).
 
+**Fixed in v2.86.1:** file sizes in the success response use the shared size format (`70 Bytes`, `2 KB`, `1.46 MB`); files under 1 KB used to show as `0 KB`. The `Conteúdo` preview also decodes HTML entities (`se x &lt; 10` now reads `se x < 10`).
+
 **Example:**
 ```json
 {
@@ -1872,6 +1874,8 @@ Create a new internal communication in a ticket.
 List internal communications for a ticket.
 
 **New in v2.86.0:** the 150-character excerpt marks each pasted image as `[imagem]`, and the first communication with files on the page shows `📎 N arquivo(s) (use get_internal_communication para baixar)` (the list endpoint only returns the file count). To see and download images and attachments, use `get_internal_communication` with the ID.
+
+**Fixed in v2.86.1:** HTML entities left in the excerpt (`&nbsp;`, `&gt;`, `&amp;`, `&#39;`…) are decoded (`Configurações &gt; Geral` now reads `Configurações > Geral`; text the user typed between `<` and `>`, like `<seu-email>`, is kept as text). Numeric entities for control characters, zero-width/bidi marks and lone surrogates are left as they came.
 
 **Header (v2.81.0):** `N de TOTAL` (`X-Total-Items`) or `N nesta página` — was `N encontrados`, the page size.
 
@@ -1898,6 +1902,8 @@ List of files with:
 - Pagination block (next page when there are more files)
 
 The API does not return the upload date nor who uploaded the file, so those are not shown.
+
+Only the ticket's own files are listed. Files attached to **internal communications** (`list_internal_communications` shows how many files each one has; download with `get_internal_communication`) and to **answers** (`list_ticket_answers` shows which answers have files; download with `get_ticket_answer`) are separate resources and do not appear here; every response (with or without files, `rich` and `compact`) ends with a line pointing to these tools.
 
 **Example:**
 ```json
@@ -2210,7 +2216,7 @@ Get the full detail of a specific answer from a ticket, including attached files
 
 **Returns:**
 - Full answer content in Markdown (**new in v2.72.0:** converted from the API HTML — line breaks, entities, links, images as `![](url)`; capped at 40,000 characters with a warning), author, date (**fixed in v2.50.1:** Brasília time — previously used the host process's timezone), origin labelled (`TiFlux Web`, `E-mail`, `Portal do cliente`, `API`, `Agente`)
-- Complete list of attached files with name, **ID**, type, size and download URL. **New in v2.71.0:** each file shows `(ID: <id>)` — the `file_id` accepted by `delete_ticket_answer_file`. A 404 tells a missing ticket (`Ticket #N não encontrado`) from a missing/deleted answer (`Resposta não encontrada` + the API detail, e.g. `answer was deleted`, + `list_ticket_answers`).
+- Complete list of attached files with name, **ID**, type, size and download URL. **New in v2.71.0:** each file shows `(ID: <id>)` — the `file_id` accepted by `delete_ticket_answer_file`. **Fixed in v2.86.1:** sizes use the shared format (`70 Bytes`, `2 KB`, `1.46 MB`); files under 1 KB used to show as `0 KB`. A 404 tells a missing ticket (`Ticket #N não encontrado`) from a missing/deleted answer (`Resposta não encontrada` + the API detail, e.g. `answer was deleted`, + `list_ticket_answers`).
 
 **Example:**
 ```json
