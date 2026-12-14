@@ -1,6 +1,7 @@
 /**
- * Corpo das escritas de contrato de Crédito, Horas e Horas cumulativas (spec 2026-11-25-contratos-horas-...;
- * Crédito: spec 2026-12-01-contratos-credito-escrita-pendencias-faturamento-automatico).
+ * Corpo das escritas de contrato (spec 2026-11-25-contratos-horas-...; Crédito: spec
+ * 2026-12-01-contratos-credito-escrita-pendencias-faturamento-automatico; Livre e Por atendimento:
+ * spec 2026-12-14-contratos-livre-por-atendimento-escrita). Compartilhado a API ainda recusa.
  *
  * - `pickFields(src, rules)`: allow-list + validacao de forma/enum por regra
  *   declarativa. Chave fora das regras nunca vai no body (a API responde 400
@@ -137,8 +138,22 @@ const CONTRACT_RULES = {
   billing_in_batch: { type: 'bool' },
   automatic_billing: { type: 'bool' },
   billing_days_before: { type: 'int', min: 0, max: 28, nullable: true },
+  // So Livre e SaaS/Produto (fora delas a API responde 400).
+  permit_appointments_readjustment: { type: 'bool' },
   technical_observations: { type: 'string', maxLength: 5000 }
 };
+
+/** Campos so de Livre e so de Por atendimento (spec 2026-12-14-contratos-livre-por-atendimento-escrita). */
+const FREE_RIDER_RULES = {
+  max_equipments: { type: 'int', min: 0, max: 999999999, nullable: true },
+  additional_equipment_value: MONEY
+};
+const PER_TICKET_RIDER_RULES = {
+  qtd_tickets: { type: 'int', min: 0, max: 2147483647 },
+  surplus_ticket_value: MONEY
+};
+/** Os 4 campos de modalidade (Livre + Por atendimento), reaproveitados pelas escritas de aditivo. */
+const MODALITY_RIDER_RULES = { ...FREE_RIDER_RULES, ...PER_TICKET_RIDER_RULES };
 
 /** Regras do aditivo 1.0 (`rider`) no create/full. */
 const CONTRACT_RIDER_RULES = {
@@ -146,7 +161,8 @@ const CONTRACT_RIDER_RULES = {
   duration: { type: 'int', min: 1, max: 120 },
   period: { type: 'enum', values: PERIODS },
   closing_period: { type: 'enum', values: PERIODS },
-  billing: { type: 'enum', values: [1] },
+  // 0 (antecipada) so em Livre e SaaS/Produto; Livre exige o campo (a API nao aplica o padrao 1 la).
+  billing: { type: 'enum', values: [0, 1] },
   due_day: { type: 'int', min: 1, max: 28 },
   value: MONEY,
   discount_value: MONEY,
@@ -159,13 +175,16 @@ const CONTRACT_RIDER_RULES = {
   remote_value: MONEY,
   // So Horas cumulativas (obrigatorio la; a API valida o teto: ciclo de reajuste / ciclo de fechamento).
   accumulation_cycle: { type: 'int', min: 1, max: 120 },
+  // So Livre (max_equipments, additional_equipment_value) e so Por atendimento (qtd_tickets, surplus_ticket_value).
+  ...MODALITY_RIDER_RULES,
   description: { type: 'string', maxLength: 5000 }
 };
 
 const CREATE_REQUIRED = ['name', 'client_id', 'contract_type_id'];
-// So o comum as 3 modalidades (D1 da spec de Credito): o MCP nao conhece a modalidade do
+// So o comum a todas as modalidades (D1 da spec de Credito): o MCP nao conhece a modalidade do
 // contract_type_id sem uma leitura extra; os obrigatorios por modalidade (qtd_hours/
-// surplus_hour_value em Horas, valores-hora em Credito) a API recusa campo a campo (422 traduzido).
+// surplus_hour_value em Horas, valores-hora em Credito, billing em Livre, qtd_tickets/
+// surplus_ticket_value em Por atendimento) a API recusa campo a campo (422 traduzido).
 // `value` OU `items` (SaaS/Produto): conferido a parte em `riderValueOrItems`.
 const CREATE_RIDER_REQUIRED = ['start_date', 'period', 'closing_period', 'due_day'];
 
@@ -236,6 +255,16 @@ function riderItemsSchemaLazy(description) {
   return require('./riderItems').riderItemsSchema(description);
 }
 
+/** Schema dos 4 campos de Livre e Por atendimento (create/full, aditivos e update_contract). */
+function modalityRiderSchemaProps() {
+  return {
+    max_equipments: { type: ['number', 'null'], description: 'SÓ Livre: máximo de equipamentos (inteiro de 0 a 999.999.999; opcional, null grava 0).' },
+    additional_equipment_value: { type: 'number', description: 'SÓ Livre: valor por equipamento adicional (≥ 0; opcional, vazio grava 0).' },
+    qtd_tickets: { type: 'number', description: 'SÓ Por atendimento (obrigatório lá): franquia de atendimentos (tickets) por ciclo de fechamento (inteiro ≥ 0).' },
+    surplus_ticket_value: { type: 'number', description: 'SÓ Por atendimento (obrigatório lá): valor do atendimento excedente (≥ 0).' }
+  };
+}
+
 const PERIOD_DESCRIPTION = 'em meses: 1 (mensal), 2 (bimestral), 3 (trimestral), 6 (semestral) ou 12 (anual)';
 
 /** Propriedades de schema compartilhadas por create_contract e update_contract_full. */
@@ -243,25 +272,26 @@ function contractBodySchemaProps() {
   return {
     name: { type: 'string', description: 'Nome do contrato (até 255 caracteres).' },
     client_id: { type: 'number', description: 'ID do cliente (search_client). Precisa estar ativo e no grupo técnico do agente.' },
-    contract_type_id: { type: 'number', description: 'ID do tipo de contrato de modalidade Crédito, Horas, Horas cumulativas ou SaaS/Produto (list_contract_types).' },
+    contract_type_id: { type: 'number', description: 'ID do tipo de contrato (list_contract_types) de modalidade Livre, Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API). Compartilhado não: use o portal.' },
     contract_duration: { type: ['number', 'null'], description: 'Vigência em meses (1 a 120). null = indeterminada (aí rider.duration é obrigatório).' },
-    automatic_renewal: { type: 'boolean', description: 'Renovação automática. Horas cumulativas não tem renovação automática: true dá erro (false é aceito).' },
+    automatic_renewal: { type: 'boolean', description: 'Renovação automática. Horas cumulativas e Por atendimento não têm renovação automática: true dá erro (false é aceito).' },
     billing_in_batch: { type: 'boolean', description: 'Faturamento em lote.' },
     automatic_billing: { type: 'boolean', description: 'Faturamento automático (exige billing_days_before). Com a integração Asaas ativa na organização, ligar (true) exige o cadastro completo do cliente: endereço (create_client_address), CPF/CNPJ e e-mail financeiro (update_client: social_revenue, email_financial) e a integração Asaas do cliente (só pelo portal).' },
     billing_days_before: { type: ['number', 'null'], description: 'Faturar quantos dias antes do vencimento (0 a 28). Obrigatório com automatic_billing: true.' },
+    permit_appointments_readjustment: { type: 'boolean', description: 'SÓ Livre e SaaS/Produto: permitir apontar com reajuste pendente. Em outra modalidade, não envie.' },
     technical_observations: { type: 'string', description: 'Observações técnicas (até 5000 caracteres).' },
     rider: {
       type: ['object', 'null'],
-      description: 'Aditivo 1.0 do contrato (adendo). Comum: start_date, period, closing_period, due_day e value (em SaaS/Produto, items no lugar de value). Horas e Horas cumulativas: qtd_hours e surplus_hour_value (+ accumulation_cycle em Horas cumulativas). Crédito: internal_value, external_value e remote_value (obrigatórios) e tax (opcional); o início é sempre o dia 1 do mês. SaaS/Produto: items (nome, quantidade, valor unitário) e NÃO value; closing_period sempre 1; o início vale o dia enviado (1 a 28).',
+      description: 'Aditivo 1.0 do contrato (adendo). Comum: start_date, period, closing_period, due_day e value (em SaaS/Produto, items no lugar de value). Horas e Horas cumulativas: qtd_hours e surplus_hour_value (+ accumulation_cycle em Horas cumulativas). Crédito: internal_value, external_value e remote_value (obrigatórios) e tax (opcional); o início é sempre o dia 1 do mês. SaaS/Produto: items (nome, quantidade, valor unitário) e NÃO value; closing_period sempre 1; o início vale o dia enviado (1 a 28). Livre: billing OBRIGATÓRIO (0 antecipada ou 1 postecipada); closing_period sempre 1; o início vale o dia enviado (1 a 28); max_equipments e additional_equipment_value opcionais. Por atendimento (Por ticket na API): qtd_tickets e surplus_ticket_value OBRIGATÓRIOS; billing só 1; o início é sempre o dia 1 do mês.',
       properties: {
-        start_date: { type: 'string', description: 'Início (YYYY-MM-DD). Em Crédito, Horas e Horas cumulativas a API usa o dia 1 do mês informado; em SaaS/Produto vale o dia enviado (1 a 28).' },
+        start_date: { type: 'string', description: 'Início (YYYY-MM-DD). Em Crédito, Horas, Horas cumulativas e Por atendimento a API usa o dia 1 do mês informado; em Livre e SaaS/Produto vale o dia enviado (1 a 28).' },
         duration: { type: 'number', description: 'Ciclo de reajuste em meses (1 a 120). Sem ele, o ciclo é a vigência.' },
         period: { type: 'number', enum: PERIODS, description: `Ciclo de faturamento ${PERIOD_DESCRIPTION}.` },
-        closing_period: { type: 'number', enum: PERIODS, description: `Ciclo de fechamento ${PERIOD_DESCRIPTION}; múltiplo do ciclo de faturamento. Em SaaS/Produto, sempre 1.` },
-        billing: { type: 'number', enum: [1], description: 'Cobrança postecipada (1), a única aceita em Crédito, Horas e Horas cumulativas. Padrão: 1.' },
+        closing_period: { type: 'number', enum: PERIODS, description: `Ciclo de fechamento ${PERIOD_DESCRIPTION}; múltiplo do ciclo de faturamento. Em Livre e SaaS/Produto, sempre 1.` },
+        billing: { type: 'number', enum: [0, 1], description: 'Cobrança: 0 = antecipada, 1 = postecipada. OBRIGATÓRIO em Livre (0 ou 1). Antecipada (0) só em Livre e SaaS/Produto; nas demais só 1 (padrão 1 quando omitido).' },
         due_day: { type: 'number', description: 'Dia de vencimento (1 a 28).' },
         value: { type: 'number', description: 'Valor mensal (em Crédito: crédito mensal). NÃO envie em SaaS/Produto (o valor é a soma dos itens).' },
-        discount_value: { type: 'number', description: 'Desconto em valor (R$).' },
+        discount_value: { type: 'number', description: 'Desconto em valor (R$). Em Livre, segue o tipo de desconto já gravado no contrato (get_contract mostra R$ ou %); se for percentual, envie a fração (0.1 = 10%).' },
         qtd_hours: { type: 'number', description: 'SÓ Horas e Horas cumulativas (obrigatório lá): horas por ciclo de fechamento (maior que zero).' },
         surplus_hour_value: { type: 'number', description: 'SÓ Horas e Horas cumulativas (obrigatório lá): valor da hora excedente (≥ 0).' },
         tax: { type: 'number', description: 'SÓ Crédito: valor adicional mensal (≥ 0, opcional; vazio grava 0).' },
@@ -270,6 +300,7 @@ function contractBodySchemaProps() {
         remote_value: { type: 'number', description: 'SÓ Crédito (obrigatório lá): valor da hora remota (≥ 0).' },
         accumulation_cycle: { type: 'number', description: 'SÓ Horas cumulativas (obrigatório lá): ciclo de acúmulo de horas — quantos ciclos de fechamento as horas não usadas valem como crédito. Inteiro de 1 a 120, no máximo o ciclo de reajuste dividido pelo ciclo de fechamento.' },
         items: riderItemsSchemaLazy('SÓ SaaS/Produto (obrigatório lá, no lugar de value): itens do aditivo, ex.: [{"name":"Licença Pro","qtd":10,"value":30}]. O valor do aditivo é a soma de qtd × value. Na edição completa (update_contract_full), é a lista COMPLETA: item com id é mantido/atualizado, sem id é criado, e item gravado fora da lista seria removido (o MCP só remove com remove_item_ids).'),
+        ...modalityRiderSchemaProps(),
         description: { type: 'string', description: 'Descrição do aditivo.' }
       }
     }
@@ -280,11 +311,13 @@ module.exports = {
   PERIODS,
   CONTRACT_RULES,
   CONTRACT_RIDER_RULES,
+  MODALITY_RIDER_RULES,
   CREATE_RIDER_REQUIRED,
   VALUE_WITH_ITEMS_ERROR,
   checkValue,
   pickFields,
   missingFields,
   buildContractBody,
-  contractBodySchemaProps
+  contractBodySchemaProps,
+  modalityRiderSchemaProps
 };

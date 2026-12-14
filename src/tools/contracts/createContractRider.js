@@ -1,5 +1,5 @@
 /**
- * Slice: create_contract_rider — gera um novo aditivo em contrato de Credito, Horas, Horas cumulativas ou SaaS/Produto.
+ * Slice: create_contract_rider — gera um novo aditivo em contrato de qualquer modalidade menos Compartilhado.
  *
  * Endpoint: POST /contracts/{contract_id}/riders (via api.createContractRider) → 201.
  * O que nao for enviado e copiado do ultimo aditivo. Tipos:
@@ -11,6 +11,7 @@
  *     ausente = mantem.
  * Reajuste: enviar os valores ja reajustados.
  * Horas cumulativas: `accumulation_cycle` aceito nos tres tipos (unica rota que muda o ciclo).
+ * Livre: `max_equipments`/`additional_equipment_value`; Por atendimento: `qtd_tickets`/`surplus_ticket_value`.
  * Credito: `tax` e valores-hora (`internal_value`/`external_value`/`remote_value`); a API grava o inicio no dia 1.
  * SaaS/Produto: `items` e a lista completa do aditivo novo (sem `items`, a API copia os do
  * ultimo aditivo); `id` opcional aponta um item do ultimo aditivo. Sem guarda D1: o aditivo
@@ -22,7 +23,7 @@ const { textResponse } = require('../_shared/response');
 const { withValidationResponse } = require('../_shared/errors');
 const { requirePositiveIdField, isObjectPayload } = require('../_shared/contractShared');
 const { runContractRequest, bodyOrThrow } = require('../_shared/contractWriteErrors');
-const { pickFields, CONTRACT_RIDER_RULES, PERIODS, VALUE_WITH_ITEMS_ERROR } = require('./contractBody');
+const { pickFields, CONTRACT_RIDER_RULES, MODALITY_RIDER_RULES, PERIODS, VALUE_WITH_ITEMS_ERROR, modalityRiderSchemaProps } = require('./contractBody');
 const { buildRiderItems, riderItemsSchema, ignoredItemsWarning } = require('./riderItems');
 const { formatRiderDetail, riderLabel } = require('./riderFormat');
 
@@ -42,6 +43,7 @@ const NEW_RIDER_RULES = {
   external_value: CONTRACT_RIDER_RULES.external_value,
   remote_value: CONTRACT_RIDER_RULES.remote_value,
   accumulation_cycle: CONTRACT_RIDER_RULES.accumulation_cycle,
+  ...MODALITY_RIDER_RULES,
   description: CONTRACT_RIDER_RULES.description
 };
 
@@ -57,6 +59,10 @@ const RIDER_422 = [
   {
     key: 'duration', fragment: 'readjustment cycle',
     message: 'O ciclo de reajuste (`duration`) precisa ser menor que a vigência do contrato e dividi-la.'
+  },
+  {
+    key: '*', fragment: 'cannot be changed in this rider type',
+    message: (_m, ctx) => `\`${ctx.field}\` não muda neste tipo de aditivo (em during_contract e end_of_cycle: duration, period, closing_period e due_day ficam iguais ao último aditivo; em due_date_new: period, closing_period e due_day). Remova o campo ou use outro rider_type.`
   }
 ];
 
@@ -64,7 +70,7 @@ const PERIOD_TEXT = `em meses (${PERIODS.join(', ')})`;
 
 const schema = {
   name: 'create_contract_rider',
-  description: 'Gerar um novo aditivo (adendo) em um contrato de Crédito, Horas, Horas cumulativas ou SaaS/Produto. O que não for informado é copiado do último aditivo. Em Crédito, aceita tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota), e o aditivo sempre começa no dia 1 do mês (inclusive em during_contract). Em Horas cumulativas, accumulation_cycle (ciclo de acúmulo de horas) é aceito nos três tipos e é o único jeito de mudar o ciclo. Em SaaS/Produto, items é a lista COMPLETA dos itens do aditivo novo (nome, quantidade, valor unitário; não envie value, o valor é a soma); sem items, a API copia os itens do último aditivo; id (opcional) aponta um item do último aditivo. Para "aumenta 2 licenças" ou "passou para 12 usuários": leia os itens atuais com get_contract (último aditivo), mude a quantidade e reenvie a lista completa com os id. rider_type: "during_contract" = durante a vigência, mesmo número com versão nova (ex.: 1.0 → 1.1), exige start_date (vale o mês; o dia vem do último aditivo, inclusive em SaaS/Produto); "end_of_cycle" = no fim do ciclo de reajuste, próximo número (ex.: 1.x → 2.0), a partir do dia seguinte ao fim do último aditivo — só quando o ciclo de reajuste é diferente da vigência e antes do vencimento; "due_date_new" = no vencimento do contrato, próximo número, a partir do dia seguinte ao vencimento — aceita contract_duration para a nova vigência (null = indeterminada; omitido = mantém). Para reajuste, envie os valores já reajustados (list_contract_readjustments mostra os pendentes). Contrato cancelado, inativo ou sem aditivo é recusado; contrato vencido só aceita aditivo com reajuste pendente. Livre e Por atendimento ainda não são gravados pelo MCP; use o portal. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Gerar um novo aditivo (adendo) em um contrato Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API). O que não for informado é copiado do último aditivo. Em Livre, aceita max_equipments (máximo de equipamentos) e additional_equipment_value (valor por equipamento adicional); discount_value segue o tipo de desconto do contrato (se percentual, envie a fração: 0.1 = 10%). Em Por atendimento, aceita qtd_tickets (franquia de atendimentos) e surplus_ticket_value (valor do atendimento excedente). Ex.: "gera um adendo no contrato livre 123 a partir de janeiro com valor R$ 1.500" = rider_type during_contract, start_date 2027-01-01, value 1500. Em Crédito, aceita tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota), e o aditivo sempre começa no dia 1 do mês (inclusive em during_contract). Em Horas cumulativas, accumulation_cycle (ciclo de acúmulo de horas) é aceito nos três tipos e é o único jeito de mudar o ciclo. Em SaaS/Produto, items é a lista COMPLETA dos itens do aditivo novo (nome, quantidade, valor unitário; não envie value, o valor é a soma); sem items, a API copia os itens do último aditivo; id (opcional) aponta um item do último aditivo. Para "aumenta 2 licenças" ou "passou para 12 usuários": leia os itens atuais com get_contract (último aditivo), mude a quantidade e reenvie a lista completa com os id. rider_type: "during_contract" = durante a vigência, mesmo número com versão nova (ex.: 1.0 → 1.1), exige start_date (vale o mês; o dia vem do último aditivo, inclusive em SaaS/Produto); "end_of_cycle" = no fim do ciclo de reajuste, próximo número (ex.: 1.x → 2.0), a partir do dia seguinte ao fim do último aditivo — só quando o ciclo de reajuste é diferente da vigência e antes do vencimento; "due_date_new" = no vencimento do contrato, próximo número, a partir do dia seguinte ao vencimento — aceita contract_duration para a nova vigência (null = indeterminada; omitido = mantém). Para reajuste, envie os valores já reajustados (list_contract_readjustments mostra os pendentes). Contrato cancelado, inativo ou sem aditivo é recusado; contrato vencido só aceita aditivo com reajuste pendente. Compartilhado (grupo de contrato): use o portal. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -77,7 +83,7 @@ const schema = {
       closing_period: { type: 'number', enum: PERIODS, description: `Ciclo de fechamento ${PERIOD_TEXT}.` },
       due_day: { type: 'number', description: 'Dia de vencimento (1 a 28).' },
       value: { type: 'number', description: 'Valor mensal (≥ 0; em Crédito: crédito mensal). NÃO envie em SaaS/Produto (o valor é a soma dos itens).' },
-      discount_value: { type: 'number', description: 'Desconto em valor (≥ 0).' },
+      discount_value: { type: 'number', description: 'Desconto em valor (≥ 0). Em Livre com desconto percentual, a fração (0.1 = 10%).' },
       items: riderItemsSchema('SÓ SaaS/Produto: lista COMPLETA dos itens do aditivo novo, ex.: [{"id":881,"name":"Licença Pro","qtd":12,"value":30}]. Sem items, copia os do último aditivo. id (opcional) = item do último aditivo (get_contract mostra "#id"); sem id, o item é novo.'),
       qtd_hours: { type: 'number', description: 'SÓ Horas e Horas cumulativas: horas por ciclo de fechamento (> 0).' },
       surplus_hour_value: { type: 'number', description: 'SÓ Horas e Horas cumulativas: valor da hora excedente (≥ 0).' },
@@ -86,6 +92,7 @@ const schema = {
       external_value: { type: 'number', description: 'SÓ Crédito: valor da hora externa (≥ 0).' },
       remote_value: { type: 'number', description: 'SÓ Crédito: valor da hora remota (≥ 0).' },
       accumulation_cycle: { type: 'number', description: 'SÓ Horas cumulativas: ciclo de acúmulo de horas (1 a 120, no máximo o ciclo de reajuste dividido pelo ciclo de fechamento). Aceito nos três rider_type; é o único jeito de mudar o ciclo (update_contract_rider não aceita).' },
+      ...modalityRiderSchemaProps(),
       description: { type: 'string', description: 'Descrição do aditivo (até 5000 caracteres).' }
     },
     required: ['contract_id', 'rider_type']

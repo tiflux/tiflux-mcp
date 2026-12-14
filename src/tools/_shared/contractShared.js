@@ -447,7 +447,7 @@ function reminderValidationResponse(title, message) {
 const REMINDER_BASE_ERRORS = [
   ['Limit of 10 reminders per', 'O dono já tem 10 lembretes (limite da API). Edite um existente com `update_consumption_reminder`.'],
   ['Shift reminders are only available', 'Escopo de deslocamento (`shifts_only`/`contract_and_shifts`) só vale em contratos de Horas, Por atendimento e Horas cumulativas. Em Crédito e em grupo de contrato, use `alert_scope: "contract_only"`.'],
-  ['only available for consumption contracts', 'A modalidade deste contrato não tem consumo (ex.: Livre, Recorrente), então não aceita lembrete. Só Crédito, Horas, Por atendimento, Horas cumulativas e grupo Compartilhado.']
+  ['only available for consumption contracts', 'Contratos **Livre** e **SaaS/Produto** não têm consumo, então não aceitam lembrete. Só Crédito, Horas, Por atendimento, Horas cumulativas e grupo Compartilhado.']
 ];
 
 function reminderBaseMessages(detail) {

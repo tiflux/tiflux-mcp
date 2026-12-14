@@ -19,7 +19,7 @@ const DELETE_422 = [
 
 const schema = {
   name: 'delete_contract',
-  description: 'Excluir um contrato de Crédito, Horas, Horas cumulativas ou SaaS/Produto, com todos os aditivos e parcelas. ATENÇÃO — operação IRREVERSÍVEL: confirme com o usuário (nome e cliente do contrato) antes de chamar. A API recusa contrato já faturado ou com apontamentos (nesses casos, use cancel_contract) e contrato inativo. A resposta repete o nome e o cliente do contrato excluído. Livre, Compartilhado e Por atendimento ainda não são atendidos pelo MCP (use o portal). Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Excluir um contrato Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API), com todos os aditivos e parcelas. ATENÇÃO — operação IRREVERSÍVEL: confirme com o usuário (nome e cliente do contrato) antes de chamar. A API recusa contrato já faturado ou com apontamentos (nesses casos, use cancel_contract) e contrato inativo. A resposta repete o nome e o cliente do contrato excluído. Compartilhado (grupo de contrato): use o portal. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

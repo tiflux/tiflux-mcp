@@ -14,7 +14,7 @@ const { SHIFT_MANAGE_PERMISSION_HINT, shiftNotFoundHint } = require('./updateCon
 
 const schema = {
   name: 'delete_contract_shift',
-  description: 'Excluir um deslocamento de um contrato de Crédito, Horas, Horas cumulativas ou SaaS/Produto. ATENÇÃO — confirme com o usuário antes de chamar. É exclusão lógica: o deslocamento vai para a lixeira, os apontamentos já feitos continuam com ele, e ele não aceita mais alteração. O ID aparece em get_contract ("Deslocamentos ativos", número após "#"). Livre, Compartilhado e Por atendimento ainda não são atendidos pelo MCP (use o portal). Requer a permissão "Gerenciar deslocamentos" (só "Gerenciar contratos" não basta) + Licença Tickets.',
+  description: 'Excluir um deslocamento de um contrato Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API). ATENÇÃO — confirme com o usuário antes de chamar. É exclusão lógica: o deslocamento vai para a lixeira, os apontamentos já feitos continuam com ele, e ele não aceita mais alteração. O ID aparece em get_contract ("Deslocamentos ativos", número após "#"). Compartilhado (grupo de contrato): use o portal. Requer a permissão "Gerenciar deslocamentos" (só "Gerenciar contratos" não basta) + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

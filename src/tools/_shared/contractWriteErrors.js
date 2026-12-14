@@ -1,14 +1,17 @@
 /**
- * Erros comuns das tools de escrita/leitura de contrato de Credito, Horas e Horas cumulativas
- * (spec 2026-11-25-contratos-horas-criar-aditivos-notificacoes-deslocamentos; Credito e
- * pendencias do faturamento automatico: spec 2026-12-01-contratos-credito-escrita-pendencias-faturamento-automatico).
+ * Erros comuns das tools de escrita/leitura de contrato (spec 2026-11-25-contratos-horas-criar-aditivos-
+ * notificacoes-deslocamentos; Credito e pendencias do faturamento automatico: spec 2026-12-01-contratos-credito-
+ * escrita-pendencias-faturamento-automatico; Livre e Por atendimento: spec 2026-12-14-contratos-livre-por-
+ * atendimento-escrita). A API grava Livre, Credito, Horas, Horas cumulativas, SaaS/Produto e Por atendimento;
+ * so Compartilhado ainda volta 422 de modalidade.
  *
  * Os 422 do concern `ContractWritable` da API v2 se repetem em praticamente
  * todas as rotas de escrita (modalidade, cancelado, inativo, vencido, sem
  * aditivo ativo, tipo invalido). Aqui fica o mapeamento `detail` → mensagem
  * acionavel em pt-BR; cada slice injeta os 422 especificos da sua rota
- * (`specific`), avaliados ANTES dos comuns. Todos os 422 vem 42202 — o
- * mapeamento e por `detail`, nunca por error_code.
+ * (`specific`), avaliados ANTES dos comuns. Os 422 vem 42202 (regra do model) ou
+ * 42201 (validadores de corpo, ex.: `FreeRider`/`PerTicketRider`) — o mapeamento e
+ * pelo status 422 + `detail`, nunca por error_code, entao os dois caem no mesmo lugar.
  *
  * O MCP NAO replica a regra de modalidade no cliente: quando a API liberar
  * outra modalidade, o 422 deixa de vir e a tool passa a funcionar sem release.
@@ -32,10 +35,23 @@ function detailIncludes(detail, key, fragment) {
   return keys.some(k => detailMessages(detail, k).some(m => m.includes(fragment)));
 }
 
+/**
+ * 422 `modality` "not supported": hoje so Compartilhado (grupo de contrato) chega aqui. O nome
+ * historico (ONLY_HOURS_MESSAGE) fica por compatibilidade de import.
+ */
 const ONLY_HOURS_MESSAGE =
-  'Por enquanto o MCP só atende contratos de **Crédito**, **Horas**, **Horas cumulativas** e **SaaS/Produto** (escrita e leitura de aditivos, PDF e arquivos). ' +
-  'A modalidade deste contrato (Livre, Compartilhado ou Por atendimento) ainda não é suportada ' +
-  '— faça a operação pelo portal do TiFlux.';
+  'Contrato **Compartilhado** (grupo de contrato) ainda não é alterado pela API: consulte com `get_contract_group` ' +
+  'e faça a operação pelo portal do TiFlux. As demais modalidades (Livre, Crédito, Horas, Horas cumulativas, ' +
+  'SaaS/Produto e Por atendimento) são gravadas pelo MCP.';
+
+/** 422 `automatic_renewal`: cita a modalidade do texto da API (en.yml `*_automatic_renewal_not_available`). */
+function automaticRenewalMessage(msg) {
+  const text = String(msg);
+  let subject = 'Contratos de **Horas cumulativas** e **Por atendimento** não têm';
+  if (text.includes('Per ticket')) subject = 'Contrato **Por atendimento** não tem';
+  else if (text.includes('Cumulative')) subject = 'Contrato de **Horas cumulativas** não tem';
+  return `${subject} renovação automática: envie \`automatic_renewal: false\` ou omita o campo.`;
+}
 
 /**
  * 422 de `automatic_billing` ao ligar o faturamento automatico com Asaas ativo na
@@ -96,11 +112,25 @@ const COMMON_422 = [
   },
   {
     key: 'contract_type_id', fragment: 'is invalid',
-    message: 'Tipo de contrato inválido: não existe ou é de outra organização. Liste os tipos com `list_contract_types` (use um de modalidade Crédito, Horas, Horas cumulativas ou SaaS/Produto).'
+    message: 'Tipo de contrato inválido: não existe ou é de outra organização. Liste os tipos com `list_contract_types` (use um tipo de modalidade diferente de Compartilhado).'
+  },
+  { key: 'automatic_renewal', fragment: 'do not have automatic renewal', message: automaticRenewalMessage },
+  // Livre e Por atendimento (spec 2026-12-14-contratos-livre-por-atendimento-escrita; en.yml:778-781, contract.rb:97-102).
+  {
+    key: 'qtd_tickets', fragment: "can't be blank",
+    message: 'Em **Por atendimento**, informe `qtd_tickets` (franquia de atendimentos) e `surplus_ticket_value` (valor do atendimento excedente).'
   },
   {
-    key: 'automatic_renewal', fragment: 'do not have automatic renewal',
-    message: 'Contrato de **Horas cumulativas** não tem renovação automática: envie `automatic_renewal: false` ou omita o campo.'
+    key: 'surplus_ticket_value', fragment: "can't be blank",
+    message: 'Em **Por atendimento**, informe `qtd_tickets` (franquia de atendimentos) e `surplus_ticket_value` (valor do atendimento excedente).'
+  },
+  {
+    key: '*', fragment: 'Percentage discount must be a fraction',
+    message: 'O desconto deste aditivo é **percentual**: envie a fração em `discount_value` (0.1 = 10%). Confirme com o usuário o percentual desejado.'
+  },
+  {
+    key: '*', fragment: 'only available for Free and SaaS',
+    message: 'Permitir apontar com reajuste pendente (`permit_appointments_readjustment`) só existe em contratos **Livre** e **SaaS/Produto**. Remova o campo nesta modalidade.'
   },
   {
     // Validado antes do model (validacao viva 2026-11-30): sem o campo vem `accumulation_cycle: can't be blank`.
@@ -258,6 +288,8 @@ const CREDIT_ONLY_PARAMS = [':tax', ':internal_value', ':external_value', ':remo
 const ITEMS_ONLY_HINT = '`items` só vale em contratos **SaaS/Produto**. Nas outras modalidades, use `value`.';
 const VALUE_IN_ITEMS_HINT = 'Em SaaS/Produto não envie `value`: o valor é a soma dos itens. Envie `items`.';
 const HOURS_ONLY_PARAMS = [':qtd_hours', ':surplus_hour_value'];
+const FREE_ONLY_PARAMS = [':max_equipments', ':additional_equipment_value', ':discount_type'];
+const PER_TICKET_ONLY_PARAMS = [':qtd_tickets', ':surplus_ticket_value'];
 
 /** O 400 cita algum destes parametros (":tax" nao casa ":tax_x"). */
 function citesParam(error, params) {
@@ -277,10 +309,19 @@ function unpermittedHint(error) {
     hints.push('`accumulation_cycle` (ciclo de acúmulo de horas) só vale em contratos de **Horas cumulativas**. Em Horas, remova o campo e tente de novo.');
   }
   if (citesParam(error, CREDIT_ONLY_PARAMS)) {
-    hints.push('`tax`, `internal_value`, `external_value` e `remote_value` só valem em contratos de **Crédito**. Em Horas e Horas cumulativas, remova esses campos.');
+    hints.push('`tax`, `internal_value`, `external_value` e `remote_value` só valem em contratos de **Crédito**. Nas outras modalidades, remova esses campos.');
   }
   if (citesParam(error, HOURS_ONLY_PARAMS)) {
-    hints.push('`qtd_hours` e `surplus_hour_value` só valem em contratos de **Horas** e **Horas cumulativas**. Em Crédito, remova esses campos.');
+    hints.push('`qtd_hours` e `surplus_hour_value` só valem em contratos de **Horas** e **Horas cumulativas**. Nas outras modalidades, remova esses campos.');
+  }
+  if (citesParam(error, FREE_ONLY_PARAMS)) {
+    hints.push('`max_equipments`, `additional_equipment_value` e `discount_type` só valem em contratos **Livre**. Nas outras modalidades, remova esses campos.');
+  }
+  if (citesParam(error, PER_TICKET_ONLY_PARAMS)) {
+    hints.push('`qtd_tickets` e `surplus_ticket_value` só valem em contratos **Por atendimento** (Por ticket na API). Nas outras modalidades, remova esses campos.');
+  }
+  if (citesParam(error, [':permit_appointments_readjustment'])) {
+    hints.push('`permit_appointments_readjustment` só vale em contratos **Livre** e **SaaS/Produto**. Remova o campo nesta modalidade.');
   }
   // SaaS/Produto: `items` fora da modalidade e `value` dentro dela (contract_writable.rb, contracts_controller.rb).
   if (citesParam(error, [':items'])) hints.push(ITEMS_ONLY_HINT);
@@ -375,6 +416,7 @@ module.exports = {
   runContractRequest,
   bodyOrThrow,
   ONLY_HOURS_MESSAGE,
+  automaticRenewalMessage,
   COMMON_422,
   DEFAULT_WRITE_PERMISSION_HINT,
   DEFAULT_READ_PERMISSION_HINT,

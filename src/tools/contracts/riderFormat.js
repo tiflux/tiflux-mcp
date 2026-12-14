@@ -1,8 +1,8 @@
 /**
  * Formatter de aditivo (rider) de contrato — compartilhado por
  * list_contract_riders, get_contract_rider, create_contract_rider e
- * update_contract_rider (spec 2026-11-25-contratos-horas-...): Credito, Horas,
- * Horas cumulativas e SaaS/Produto.
+ * update_contract_rider (spec 2026-11-25-contratos-horas-...): Livre, Credito, Horas,
+ * Horas cumulativas, SaaS/Produto e Por atendimento.
  *
  * Valores monetarios vem "--" sem a permissao de ver valores: `currencyBRL`
  * passa o texto cru. `description` (ate 5000 chars na API) e truncada na
@@ -20,6 +20,10 @@
  * itens (com teto, `riderItems.js`) seguido do valor mensal "(soma dos itens)", e o
  * compact/listagem mostram "N itens". `changed_fields` e gravado pela API no aditivo
  * ANTERIOR (o que mudou no seguinte): rotulo "Mudou no aditivo seguinte".
+ *
+ * Livre e Por atendimento (spec 2026-12-14-contratos-livre-por-atendimento-escrita): a view da
+ * modalidade (`:free` / `:per_ticket`) sempre traz `max_equipments` / `qtd_tickets`; a PRESENCA
+ * da chave identifica o aditivo, avaliada antes do ramo Horas. Rotulos iguais aos do get_contract.
  */
 
 const { currencyBRL, money, truncate, dateTime, footer } = require('../_shared/format');
@@ -84,6 +88,21 @@ function isItemsRider(r) {
   return Array.isArray(r?.items);
 }
 
+/** Aditivo Livre (view `:free`): sempre traz `max_equipments`. */
+function isFreeRider(r) {
+  return !!r && typeof r === 'object' && 'max_equipments' in r;
+}
+
+/** Aditivo Por atendimento (view `:per_ticket`): sempre traz `qtd_tickets`. */
+function isPerTicketRider(r) {
+  return !!r && typeof r === 'object' && 'qtd_tickets' in r;
+}
+
+/** Valor cru de quantidade (inteiro) ou "—". */
+function qty(value) {
+  return value === null || value === undefined ? '—' : String(value);
+}
+
 function itemsCount(r) {
   const n = r.items.length;
   return `${n} ${n === 1 ? 'item' : 'itens'}`;
@@ -92,6 +111,8 @@ function itemsCount(r) {
 /** Trecho compacto da modalidade: N itens (SaaS/Produto), valores-hora (Credito) ou horas por ciclo (Horas). */
 function compactModalityPart(r) {
   if (isItemsRider(r)) return itemsCount(r);
+  if (isFreeRider(r)) return `${qty(r.max_equipments)} equip.`;
+  if (isPerTicketRider(r)) return `${qty(r.qtd_tickets)} atend.`;
   return isCreditRider(r) ? creditCompactPart(r) : `${riderHours(r)}h`;
 }
 
@@ -143,6 +164,14 @@ function listValuesLine(r) {
   const discount = `desconto ${discountCell(r.discount_type, r.discount_value)}`;
   if (isItemsRider(r)) {
     return `  Valor ${currencyBRL(r.value)} (soma dos itens) · ${discount} · ${itemsCount(r)} · vencimento dia ${r.due_day ?? '—'}`;
+  }
+  if (isFreeRider(r)) {
+    return `  Valor ${currencyBRL(r.value)} · ${discount} · até ${qty(r.max_equipments)} equipamentos · ` +
+      `equipamento adicional ${currencyBRL(r.additional_equipment_value)} · vencimento dia ${r.due_day ?? '—'}`;
+  }
+  if (isPerTicketRider(r)) {
+    return `  Valor ${currencyBRL(r.value)} · ${discount} · franquia ${qty(r.qtd_tickets)} atendimentos · ` +
+      `atendimento excedente ${currencyBRL(r.surplus_ticket_value)} · vencimento dia ${r.due_day ?? '—'}`;
   }
   return isCreditRider(r)
     ? `  Crédito mensal ${currencyBRL(r.value)} · desconto ${discountCell(r.discount_type, r.discount_value)} · ${creditListPart(r)} · ` +
@@ -242,6 +271,18 @@ function valueAndModalityLines(r) {
     return [block, `**Valor mensal:** ${currencyBRL(r.value)} (soma dos itens)`, discount];
   }
   if (isCreditRider(r)) return [`**Crédito mensal:** ${currencyBRL(r.value)}`, discount, ...creditDetailLines(r)];
+  if (isFreeRider(r)) {
+    return [
+      `**Valor mensal:** ${currencyBRL(r.value)}`, discount,
+      `**Máx. de equipamentos:** ${qty(r.max_equipments)}`, `**Valor por equipamento adicional:** ${currencyBRL(r.additional_equipment_value)}`
+    ];
+  }
+  if (isPerTicketRider(r)) {
+    return [
+      `**Valor mensal:** ${currencyBRL(r.value)}`, discount,
+      `**Franquia de atendimentos:** ${qty(r.qtd_tickets)}`, `**Valor do atendimento excedente:** ${currencyBRL(r.surplus_ticket_value)}`
+    ];
+  }
   return [
     `**Valor mensal:** ${currencyBRL(r.value)}`, discount,
     `**Horas por ciclo de fechamento:** ${riderHours(r)}`, `**Valor da hora excedente:** ${currencyBRL(r.surplus_hour_value)}`
@@ -264,6 +305,8 @@ module.exports = {
   riderPeriod,
   isCreditRider,
   isItemsRider,
+  isFreeRider,
+  isPerTicketRider,
   formatRiderListItem,
   formatRiderDetail
 };

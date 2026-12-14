@@ -1,5 +1,9 @@
 /**
- * Slice: readjust_contracts — reajuste em lote de contratos de Credito, Horas, Horas cumulativas ou SaaS/Produto.
+ * Slice: readjust_contracts — reajuste em lote de contratos (todas as modalidades menos Compartilhado).
+ *
+ * Livre: `value` + `additional_equipment_value`; Por atendimento: `value` + `surplus_ticket_value` (a API exige
+ * os dois e copia `max_equipments`/`qtd_tickets`; com `percentage`, reajusta os dois — contract.rb
+ * READJUST_FIELDS_BY_MODALITY).
  *
  * Endpoint: POST /contracts/readjustments (via api.readjustContracts) → 200
  * `{contracts_readjusted:[{id}], unadjusted_contracts:[{id,name,client,error}]}`.
@@ -40,18 +44,34 @@ const ITEM_RULES = {
   tax: { type: 'number', min: 0 },
   internal_value: { type: 'number', min: 0 },
   external_value: { type: 'number', min: 0 },
-  remote_value: { type: 'number', min: 0 }
+  remote_value: { type: 'number', min: 0 },
+  // Livre e Por atendimento (a API exige o campo da modalidade junto com value).
+  additional_equipment_value: { type: 'number', min: 0 },
+  surplus_ticket_value: { type: 'number', min: 0 }
 };
 
-/** Campos cujo 0 zera cobranca: mensalidade/credito mensal e valores-hora de Credito. */
-const ZERO_WARNING_FIELDS = ['value', 'internal_value', 'external_value', 'remote_value'];
+/**
+ * Campos cujo 0 zera cobranca, com o que zera: mensalidade/credito mensal, valores-hora de
+ * Credito, hora excedente (Horas), equipamento adicional (Livre) e atendimento excedente
+ * (Por atendimento).
+ */
+const ZERO_WARNING_LABELS = {
+  value: 'a mensalidade',
+  internal_value: 'o valor da hora',
+  external_value: 'o valor da hora',
+  remote_value: 'o valor da hora',
+  surplus_hour_value: 'o valor da hora excedente',
+  additional_equipment_value: 'o valor por equipamento adicional',
+  surplus_ticket_value: 'o valor do atendimento excedente'
+};
+const ZERO_WARNING_FIELDS = Object.keys(ZERO_WARNING_LABELS);
 
 const READJUST_PERMISSION_HINT =
   '*Reajuste em lote exige "Faturar serviços avulsos e contratos" ou "Gerenciar contratos", + Licença Tickets.*';
 
 const schema = {
   name: 'readjust_contracts',
-  description: 'Reajustar contratos de Crédito, Horas, Horas cumulativas ou SaaS/Produto em lote (até 200). Para cada contrato informe id e rider_id (o ID do aditivo pendente de reajuste, de list_contract_readjustments) e, opcionalmente, os valores: value (valor mensal; em Crédito, crédito mensal) e, em Horas e Horas cumulativas, surplus_hour_value; em Crédito, tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota). Em SaaS/Produto, items é OBRIGATÓRIO e deve trazer EXATAMENTE os itens do último aditivo, cada um uma vez, com id, qtd e value (valor unitário) — copie de list_contract_readjustments, que mostra "#id" em cada item — e NÃO envie value (o valor do aditivo é a soma dos itens). Com percentage (0 a 1000), a API aplica o percentual (em SaaS/Produto, a cada valor unitário enviado); sem ele, grava os valores enviados como vieram. description vai para o aditivo de reajuste. Um contrato que não puder ser reajustado não derruba o lote: a resposta lista os reajustados e os não reajustados, com o motivo. Cuidado com value 0 ou valor-hora 0: pode zerar a mensalidade ou o valor da hora (a resposta destaca). ATENÇÃO — gera aditivos de reajuste: confirme a lista e os valores com o usuário antes de chamar. Requer "Faturar serviços avulsos e contratos" ou "Gerenciar contratos" + Licença Tickets.',
+  description: 'Reajustar contratos Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API) em lote (até 200). Para cada contrato informe id e rider_id (o ID do aditivo pendente de reajuste, de list_contract_readjustments) e, opcionalmente, os valores: value (valor mensal; em Crédito, crédito mensal) e, em Horas e Horas cumulativas, surplus_hour_value; em Crédito, tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota). Em Livre, informe value e additional_equipment_value (valor por equipamento adicional); o máximo de equipamentos é copiado. Em Por atendimento, informe value e surplus_ticket_value (valor do atendimento excedente); a franquia de atendimentos é copiada. Em SaaS/Produto, items é OBRIGATÓRIO e deve trazer EXATAMENTE os itens do último aditivo, cada um uma vez, com id, qtd e value (valor unitário) — copie de list_contract_readjustments, que mostra "#id" em cada item — e NÃO envie value (o valor do aditivo é a soma dos itens). Com percentage (0 a 1000), a API aplica o percentual aos valores enviados (em Livre, a value e additional_equipment_value; em Por atendimento, a value e surplus_ticket_value; em SaaS/Produto, a cada valor unitário); sem ele, grava os valores enviados como vieram. description vai para o aditivo de reajuste. Um contrato que não puder ser reajustado não derruba o lote: a resposta lista os reajustados e os não reajustados, com o motivo. Cuidado com value 0 ou outro valor 0 (valor-hora, hora excedente, equipamento adicional, atendimento excedente): pode zerar a cobrança daquele item (a resposta destaca). ATENÇÃO — gera aditivos de reajuste: confirme a lista e os valores com o usuário antes de chamar. Requer "Faturar serviços avulsos e contratos" ou "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -69,6 +89,8 @@ const schema = {
             internal_value: { type: 'number', description: 'Crédito: novo valor da hora interna.' },
             external_value: { type: 'number', description: 'Crédito: novo valor da hora externa.' },
             remote_value: { type: 'number', description: 'Crédito: novo valor da hora remota.' },
+            additional_equipment_value: { type: 'number', description: 'Livre (obrigatório lá, com value): novo valor por equipamento adicional.' },
+            surplus_ticket_value: { type: 'number', description: 'Por atendimento (obrigatório lá, com value): novo valor do atendimento excedente.' },
             items: riderItemsSchema('SÓ SaaS/Produto (obrigatório lá): exatamente os itens do último aditivo, cada um uma vez, ex.: [{"id":881,"qtd":12,"value":30}] — copie id, qtd e value de list_contract_readjustments. Com percentage, value é o unitário antes do reajuste.', { withName: false, requireId: true })
           },
           required: ['id', 'rider_id']
@@ -155,7 +177,7 @@ function zeroValueWarning(body, done) {
   const lines = ZERO_WARNING_FIELDS.map(field => {
     const ids = reajustados.filter(c => c[field] === 0).map(c => `#${c.id}`);
     if (ids.length === 0) return null;
-    const what = field === 'value' ? 'a mensalidade' : 'o valor da hora';
+    const what = ZERO_WARNING_LABELS[field];
     return `⚠️ **Atenção:** ${ids.join(', ')} foi(ram) enviado(s) com \`${field}: 0\` — ${what} do aditivo de reajuste pode ter ficado **zerad${field === 'value' ? 'a' : 'o'}**.`;
   }).filter(Boolean);
   if (lines.length === 0) return '';

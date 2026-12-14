@@ -1,10 +1,11 @@
 /**
  * Slice: update_contract_rider — edita os valores do ULTIMO aditivo de um
- * contrato de Credito, Horas, Horas cumulativas ou SaaS/Produto (sem faturamento).
+ * contrato de qualquer modalidade menos Compartilhado (sem faturamento).
  *
  * Endpoint: PUT /contracts/{contract_id}/riders/{id} (via api.updateContractRider) → 200.
  * Campos: value, discount_value, description, qtd_hours, surplus_hour_value (Horas);
- * tax, internal_value, external_value, remote_value (Credito). Valor-hora de Credito
+ * tax, internal_value, external_value, remote_value (Credito); max_equipments,
+ * additional_equipment_value (Livre); qtd_tickets, surplus_ticket_value (Por atendimento). Valor-hora de Credito
  * com apontamentos no aditivo e travado pela API (422 traduzido em UPDATE_RIDER_422).
  * As parcelas nao sao regeneradas.
  *
@@ -18,7 +19,7 @@ const { textResponse } = require('../_shared/response');
 const { withValidationResponse } = require('../_shared/errors');
 const { requirePositiveIdField, isObjectPayload, PRE_WRITE_READ_OPTIONS } = require('../_shared/contractShared');
 const { runContractRequest, bodyOrThrow, contractSubresourceNotFoundHint } = require('../_shared/contractWriteErrors');
-const { pickFields, CONTRACT_RIDER_RULES, VALUE_WITH_ITEMS_ERROR } = require('./contractBody');
+const { pickFields, CONTRACT_RIDER_RULES, MODALITY_RIDER_RULES, VALUE_WITH_ITEMS_ERROR, modalityRiderSchemaProps } = require('./contractBody');
 const { buildRiderItems, buildRemoveItemIds, riderItemsSchema, removeItemIdsSchema, guardItemRemoval } = require('./riderItems');
 const { formatRiderDetail, riderLabel } = require('./riderFormat');
 
@@ -31,7 +32,8 @@ const EDITABLE_RULES = {
   tax: CONTRACT_RIDER_RULES.tax,
   internal_value: CONTRACT_RIDER_RULES.internal_value,
   external_value: CONTRACT_RIDER_RULES.external_value,
-  remote_value: CONTRACT_RIDER_RULES.remote_value
+  remote_value: CONTRACT_RIDER_RULES.remote_value,
+  ...MODALITY_RIDER_RULES
 };
 
 const HOUR_VALUE_LOCKED_MESSAGE =
@@ -50,7 +52,7 @@ const UPDATE_RIDER_422 = [
 
 const schema = {
   name: 'update_contract_rider',
-  description: 'Editar os valores do ÚLTIMO aditivo (adendo) de um contrato de Crédito, Horas, Horas cumulativas ou SaaS/Produto, desde que ele não tenha faturamento: value, discount_value e description; em Horas e Horas cumulativas, qtd_hours e surplus_hour_value; em Crédito, tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota) — só os informados. Em SaaS/Produto, aceita só items, discount_value e description: items é a lista COMPLETA dos itens do aditivo (não envie value, o valor é a soma); item com id é mantido/atualizado, sem id é criado, e item gravado fora da lista seria removido pela API — por isso o MCP lê os itens atuais antes e NÃO grava se faltar algum, listando os que seriam removidos; para remover de propósito, informe os IDs em remove_item_ids (confirme com o usuário). Para corrigir uma quantidade ("aumenta 2 licenças"): leia os itens com get_contract_rider (ou get_contract, último aditivo), mude a quantidade e reenvie a lista completa com os id. Em Crédito, o valor da hora não muda em aditivo que já tem apontamentos (os apontamentos seriam recalculados): gere um novo aditivo com create_contract_rider. As parcelas já geradas não são recalculadas. O ciclo de acúmulo (Horas cumulativas) não muda aqui: gere um novo aditivo com create_contract_rider. Aditivo anterior ou já faturado é recusado — nesse caso gere um novo aditivo com create_contract_rider. get_contract_rider mostra se o aditivo é editável. Livre e Por atendimento ainda não são gravados pelo MCP; use o portal. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Editar os valores do ÚLTIMO aditivo (adendo) de um contrato Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API), desde que ele não tenha faturamento: value, discount_value e description; em Horas e Horas cumulativas, qtd_hours e surplus_hour_value; em Livre, max_equipments e additional_equipment_value (discount_value segue o tipo de desconto do contrato; se percentual, fração: 0.1 = 10%); em Por atendimento, qtd_tickets (franquia de atendimentos) e surplus_ticket_value (valor do atendimento excedente) — ex.: "aumenta a franquia para 30 atendimentos" = qtd_tickets 30 no último aditivo sem faturamento (se faturado, create_contract_rider); em Crédito, tax (valor adicional mensal) e internal_value, external_value e remote_value (valor da hora interna, externa e remota) — só os informados. Em SaaS/Produto, aceita só items, discount_value e description: items é a lista COMPLETA dos itens do aditivo (não envie value, o valor é a soma); item com id é mantido/atualizado, sem id é criado, e item gravado fora da lista seria removido pela API — por isso o MCP lê os itens atuais antes e NÃO grava se faltar algum, listando os que seriam removidos; para remover de propósito, informe os IDs em remove_item_ids (confirme com o usuário). Para corrigir uma quantidade ("aumenta 2 licenças"): leia os itens com get_contract_rider (ou get_contract, último aditivo), mude a quantidade e reenvie a lista completa com os id. Em Crédito, o valor da hora não muda em aditivo que já tem apontamentos (os apontamentos seriam recalculados): gere um novo aditivo com create_contract_rider. As parcelas já geradas não são recalculadas. O ciclo de acúmulo (Horas cumulativas) não muda aqui: gere um novo aditivo com create_contract_rider. Aditivo anterior ou já faturado é recusado — nesse caso gere um novo aditivo com create_contract_rider. get_contract_rider mostra se o aditivo é editável. Compartilhado (grupo de contrato): use o portal. Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -66,7 +68,8 @@ const schema = {
       tax: { type: 'number', description: 'SÓ Crédito: valor adicional mensal (≥ 0).' },
       internal_value: { type: 'number', description: 'SÓ Crédito: valor da hora interna (≥ 0). Travado se o aditivo já tem apontamentos.' },
       external_value: { type: 'number', description: 'SÓ Crédito: valor da hora externa (≥ 0). Travado se o aditivo já tem apontamentos.' },
-      remote_value: { type: 'number', description: 'SÓ Crédito: valor da hora remota (≥ 0). Travado se o aditivo já tem apontamentos.' }
+      remote_value: { type: 'number', description: 'SÓ Crédito: valor da hora remota (≥ 0). Travado se o aditivo já tem apontamentos.' },
+      ...modalityRiderSchemaProps()
     },
     required: ['contract_id', 'rider_id']
   }

@@ -24,7 +24,7 @@ function shiftNotFoundHint(shiftId, contractId) {
 
 const schema = {
   name: 'update_contract_shift',
-  description: 'Alterar um deslocamento de um contrato de Crédito, Horas, Horas cumulativas ou SaaS/Produto: nome, valor por deslocamento excedente e/ou quantidade inclusa por período (só os campos informados). O ID aparece em get_contract ("Deslocamentos ativos", número após "#"). Deslocamento já excluído não pode ser alterado. Livre, Compartilhado e Por atendimento ainda não são atendidos pelo MCP (use o portal). Requer a permissão "Gerenciar deslocamentos" (só "Gerenciar contratos" não basta) + Licença Tickets.',
+  description: 'Alterar um deslocamento de um contrato Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API): nome, valor por deslocamento excedente e/ou quantidade inclusa por período (só os campos informados). O ID aparece em get_contract ("Deslocamentos ativos", número após "#"). Deslocamento já excluído não pode ser alterado. Compartilhado (grupo de contrato): use o portal. Requer a permissão "Gerenciar deslocamentos" (só "Gerenciar contratos" não basta) + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {

@@ -6,7 +6,8 @@
  * Campos de cadastro (UPDATABLE_FIELDS), faturamento (`automatic_billing`,
  * `billing_days_before`, `billing_in_batch`) e o objeto `rider` (allow-list
  * RIDER_FIELDS: `due_day`, `description`, `value`, `discount_value`,
- * `qtd_hours`, `surplus_hour_value` em Horas; `tax` em Credito). Reabre a
+ * `qtd_hours`, `surplus_hour_value` em Horas; `tax` em Credito; `max_equipments`,
+ * `additional_equipment_value` em Livre; `qtd_tickets`, `surplus_ticket_value` em Por atendimento). Reabre a
  * decisao do PR #131 (2026-11-10), que deixava aditivo e faturamento de fora:
  * a API passou a documentar esses campos no PUT (Swagger da API v2, spec
  * 2026-11-25-contratos-horas-criar-aditivos-notificacoes-deslocamentos). A API
@@ -17,7 +18,7 @@
  *
  * Regras da API (Swagger 2026-11-10 + validacao viva na base de teste):
  *   - Permissao "Gerenciar contratos" (403 sem ela; usuario-cliente nunca tem).
- *   - So contratos de Horas, Horas cumulativas e Credito sao editaveis; contrato-membro de grupo
+ *   - Todas as modalidades menos Compartilhado sao editaveis; contrato-membro de grupo
  *     Compartilhado responde 422 `modality: "...(shared) is not supported..."`
  *     (o GET do mesmo membro responde 404 — inconsistencia reportada a API).
  *   - So aceita ID de CONTRATO. Grupo de contrato nao tem PUT na API v2 e e
@@ -25,7 +26,7 @@
  *     o ID de um contrato individual editavel da mesma organizacao edita ESSE
  *     contrato (nao ha 422). Sem pre-voo contra a colisao (decisao do PR #131);
  *     a description avisa e a saida mostra o nome do contrato alterado.
- *   - Todos os 422 sao 42202 — o mapeamento e por `detail`, nao por error_code.
+ *   - 422 (42202 ou 42201) — o mapeamento e por `detail`, nao por error_code.
  *   - Cada campo alterado grava uma linha no historico (`get_contract_history`,
  *     descricao com prefixo `[API]`).
  */
@@ -38,10 +39,10 @@ const {
 const { dateTime, currencyBRL } = require('../_shared/format');
 const {
   contractsLicenseErrorResponse, contractApiErrorResponse, requirePositiveIdField,
-  PRE_WRITE_READ_OPTIONS
+  PRE_WRITE_READ_OPTIONS, discountCell
 } = require('../_shared/contractShared');
 const { translateDetail, uncertainWriteResponse, rateLimitedResponse, unpermittedHint, citesParam } = require('../_shared/contractWriteErrors');
-const { pickFields, CONTRACT_RIDER_RULES } = require('./contractBody');
+const { pickFields, CONTRACT_RIDER_RULES, MODALITY_RIDER_RULES } = require('./contractBody');
 
 const UPDATABLE_FIELDS = [
   'allow_appointment',
@@ -56,7 +57,10 @@ const UPDATABLE_FIELDS = [
 
 const BOOLEAN_FIELDS = new Set(['allow_appointment', 'permit_appointments_readjustment', 'automatic_renewal', 'automatic_billing', 'billing_in_batch']);
 
-/** Allow-list do objeto `rider` (Horas: os 6 primeiros; Credito: due_day, description, value, discount_value, tax). */
+/**
+ * Allow-list do objeto `rider` (Horas: os 6 primeiros; Credito: due_day, description, value, discount_value, tax;
+ * Livre: + max_equipments, additional_equipment_value; Por atendimento: + qtd_tickets, surplus_ticket_value).
+ */
 const RIDER_RULES = {
   due_day: CONTRACT_RIDER_RULES.due_day,
   description: CONTRACT_RIDER_RULES.description,
@@ -64,7 +68,8 @@ const RIDER_RULES = {
   discount_value: CONTRACT_RIDER_RULES.discount_value,
   qtd_hours: CONTRACT_RIDER_RULES.qtd_hours,
   surplus_hour_value: CONTRACT_RIDER_RULES.surplus_hour_value,
-  tax: CONTRACT_RIDER_RULES.tax
+  tax: CONTRACT_RIDER_RULES.tax,
+  ...MODALITY_RIDER_RULES
 };
 const RIDER_FIELDS = Object.keys(RIDER_RULES);
 
@@ -88,7 +93,11 @@ const RIDER_LABELS = {
   discount_value: 'Desconto',
   qtd_hours: 'Horas por ciclo',
   surplus_hour_value: 'Valor da hora excedente',
-  tax: 'Valor adicional mensal'
+  tax: 'Valor adicional mensal',
+  max_equipments: 'Máx. de equipamentos',
+  additional_equipment_value: 'Valor por equipamento adicional',
+  qtd_tickets: 'Franquia de atendimentos',
+  surplus_ticket_value: 'Valor do atendimento excedente'
 };
 
 const NAME_MAX = 255;
@@ -99,7 +108,7 @@ const MANAGE_PERMISSION_HINT =
 
 const schema = {
   name: 'update_contract',
-  description: 'Editar um contrato individual (PUT parcial — só os campos informados são enviados): cadastro, faturamento e o aditivo vigente. Aceita SOMENTE ID de contrato (o ID de list_contracts kind=contract, linha sem sufixo "· grupo", ou o de get_contract). Grupo de contrato NÃO é editável por esta tool: a API v2 não tem PUT de grupo, e grupo e contrato têm numerações independentes — passar um ID de grupo altera o contrato avulso que tiver o mesmo número. Contrato-membro de grupo Compartilhado também é recusado pela API (422 de modalidade); grupo e membros seguem pelo portal. Campos de cadastro: allow_appointment ("Permitir apontar"; com false, os aditivos do contrato somem de get_ticket_service_types e create_appointment é recusado), permit_appointments_readjustment, automatic_renewal, name e technical_observations. Faturamento: automatic_billing, billing_days_before (0 a 28; obrigatório com automatic_billing true) e billing_in_batch. Com a integração Asaas ativa na organização, ligar automatic_billing exige o cadastro completo do cliente — endereço (create_client_address), CPF/CNPJ e e-mail financeiro (update_client: social_revenue, email_financial) e a integração Asaas do cliente (só pelo portal); sem isso a API recusa e lista o que falta. ATENÇÃO — campos de faturamento e do objeto rider mexem na cobrança do cliente: confirme os valores com o usuário antes de chamar (a resposta mostra o valor anterior ao lado do novo, quando o contrato pôde ser lido antes). Aditivo vigente (objeto rider): due_day (1 a 28), description, value, discount_value e, em Horas, qtd_hours e surplus_hour_value (em Crédito, tax — valor adicional mensal); due_day e description valem mesmo em aditivo já faturado, os valores não. Os valores-hora de Crédito (internal_value, external_value, remote_value) NÃO são editáveis aqui: use update_contract_rider (último aditivo, sem apontamentos) ou create_contract_rider. Antes de mudar rider.due_day, automatic_billing ou billing_days_before, rode preview_contract_billing (prévia sem gravar das parcelas que ficariam com data no passado). Contrato cancelado com data passada só aceita os campos de faturamento; contrato vencido não altera automatic_renewal, allow_appointment nem os valores do aditivo. Em SaaS/Produto, o objeto rider aceita só due_day e description (os itens mudam com update_contract_rider, no último aditivo sem faturamento, ou create_contract_rider). Para mudar valores a partir de uma data, gere um novo aditivo com create_contract_rider. Só contratos de Horas, Horas cumulativas, Crédito e SaaS/Produto são editáveis pelo MCP (Livre, Compartilhado e Por atendimento, só pelo portal). Horas cumulativas não tem renovação automática (automatic_renewal true é recusado, salvo se já estiver gravado assim) e o ciclo de acúmulo não muda aqui (use create_contract_rider). Cada campo alterado grava uma linha no histórico do contrato (get_contract_history, prefixo "[API]"). Requer a permissão "Gerenciar contratos" + Licença Tickets.',
+  description: 'Editar um contrato individual (PUT parcial — só os campos informados são enviados): cadastro, faturamento e o aditivo vigente. Aceita SOMENTE ID de contrato (o ID de list_contracts kind=contract, linha sem sufixo "· grupo", ou o de get_contract). Grupo de contrato NÃO é editável por esta tool: a API v2 não tem PUT de grupo, e grupo e contrato têm numerações independentes — passar um ID de grupo altera o contrato avulso que tiver o mesmo número. Contrato-membro de grupo Compartilhado também é recusado pela API (422 de modalidade); grupo e membros seguem pelo portal. Campos de cadastro: allow_appointment ("Permitir apontar"; com false, os aditivos do contrato somem de get_ticket_service_types e create_appointment é recusado), permit_appointments_readjustment, automatic_renewal, name e technical_observations. Faturamento: automatic_billing, billing_days_before (0 a 28; obrigatório com automatic_billing true) e billing_in_batch. Com a integração Asaas ativa na organização, ligar automatic_billing exige o cadastro completo do cliente — endereço (create_client_address), CPF/CNPJ e e-mail financeiro (update_client: social_revenue, email_financial) e a integração Asaas do cliente (só pelo portal); sem isso a API recusa e lista o que falta. ATENÇÃO — campos de faturamento e do objeto rider mexem na cobrança do cliente: confirme os valores com o usuário antes de chamar (a resposta mostra o valor anterior ao lado do novo, quando o contrato pôde ser lido antes). Aditivo vigente (objeto rider): due_day (1 a 28), description, value, discount_value e, em Horas, qtd_hours e surplus_hour_value (em Crédito, tax — valor adicional mensal; em Livre, max_equipments e additional_equipment_value, e discount_value segue o tipo de desconto do contrato — se percentual, fração: 0.1 = 10%; em Por atendimento (Por ticket na API), qtd_tickets — franquia de atendimentos — e surplus_ticket_value — valor do atendimento excedente); due_day e description valem mesmo em aditivo já faturado, os valores não. Os valores-hora de Crédito (internal_value, external_value, remote_value) NÃO são editáveis aqui: use update_contract_rider (último aditivo, sem apontamentos) ou create_contract_rider. Antes de mudar rider.due_day, automatic_billing ou billing_days_before, rode preview_contract_billing (prévia sem gravar das parcelas que ficariam com data no passado). Contrato cancelado com data passada só aceita os campos de faturamento; contrato vencido não altera automatic_renewal, allow_appointment nem os valores do aditivo. Em SaaS/Produto, o objeto rider aceita só due_day e description (os itens mudam com update_contract_rider, no último aditivo sem faturamento, ou create_contract_rider). Para mudar valores a partir de uma data, gere um novo aditivo com create_contract_rider. Contratos Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto e Por atendimento são editáveis pelo MCP (Compartilhado, só pelo portal). permit_appointments_readjustment só existe em Livre e SaaS/Produto. Horas cumulativas e Por atendimento não têm renovação automática (automatic_renewal true é recusado, salvo se já estiver gravado assim); o ciclo de acúmulo de Horas cumulativas não muda aqui (use create_contract_rider). Cada campo alterado grava uma linha no histórico do contrato (get_contract_history, prefixo "[API]"). Requer a permissão "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -113,11 +122,11 @@ const schema = {
       },
       permit_appointments_readjustment: {
         type: 'boolean',
-        description: 'Permitir apontamento quando o contrato está pendente de reajuste (o último aditivo vencido continua aceitando apontamentos até o reajuste).'
+        description: 'Permitir apontamento quando o contrato está pendente de reajuste (o último aditivo vencido continua aceitando apontamentos até o reajuste). Só Livre e SaaS/Produto.'
       },
       automatic_renewal: {
         type: 'boolean',
-        description: 'Renovação automática. Em Horas cumulativas, true só é aceito se já estiver gravado assim (a modalidade não tem renovação automática); use false.'
+        description: 'Renovação automática. Em Horas cumulativas e Por atendimento, true só é aceito se já estiver gravado assim (as modalidades não têm renovação automática); use false.'
       },
       name: {
         type: 'string',
@@ -149,7 +158,11 @@ const schema = {
           discount_value: { type: 'number', description: 'Desconto em valor (≥ 0).' },
           qtd_hours: { type: 'number', description: 'Horas — horas por ciclo de fechamento (> 0).' },
           surplus_hour_value: { type: 'number', description: 'Horas — valor da hora excedente (≥ 0).' },
-          tax: { type: 'number', description: 'Crédito — valor adicional mensal (≥ 0).' }
+          tax: { type: 'number', description: 'Crédito — valor adicional mensal (≥ 0).' },
+          max_equipments: { type: ['number', 'null'], description: 'Livre — máximo de equipamentos (inteiro de 0 a 999.999.999; null grava 0).' },
+          additional_equipment_value: { type: 'number', description: 'Livre — valor por equipamento adicional (≥ 0).' },
+          qtd_tickets: { type: 'number', description: 'Por atendimento — franquia de atendimentos por ciclo de fechamento (inteiro ≥ 0).' },
+          surplus_ticket_value: { type: 'number', description: 'Por atendimento — valor do atendimento excedente (≥ 0).' }
         }
       }
     },
@@ -330,9 +343,15 @@ function displayValue(field, value) {
   return String(value);
 }
 
-function riderDisplay(field, value) {
+/**
+ * Valor de exibicao de um campo do aditivo. `discount_value` segue o `discount_type`
+ * gravado (R$ ou %, como em get_contract); sem o tipo conhecido sai cru, sem unidade,
+ * para a confirmacao com o usuario nao afirmar R$ num desconto percentual.
+ */
+function riderDisplay(field, value, discountType) {
   if (value === null || value === undefined) return '—';
-  if (['value', 'discount_value', 'surplus_hour_value', 'tax'].includes(field)) return currencyBRL(value);
+  if (field === 'discount_value') return discountCell(discountType, value);
+  if (['value', 'surplus_hour_value', 'tax', 'additional_equipment_value', 'surplus_ticket_value'].includes(field)) return currencyBRL(value);
   return String(value);
 }
 
@@ -343,12 +362,14 @@ function riderDisplay(field, value) {
 function riderUpdatedLines(rider, lastRider, prevRider) {
   if (!rider) return [];
   const final = lastRider && typeof lastRider === 'object' ? lastRider : {};
+  // O MCP nao envia discount_type: o desconto segue o tipo ja gravado (resposta ou leitura anterior).
+  const discountType = final.discount_type ?? prevRider?.discount_type;
   return Object.keys(rider).map(field => {
     const finalValue = riderFieldValue(final, field);
     const value = finalValue !== undefined ? finalValue : rider[field];
     const prev = riderFieldValue(prevRider, field);
-    const prevText = prev === undefined ? undefined : riderDisplay(field, prev);
-    return withPrevious(`- Aditivo — ${RIDER_LABELS[field]}: ${riderDisplay(field, value)}`, prevText);
+    const prevText = prev === undefined ? undefined : riderDisplay(field, prev, prevRider?.discount_type ?? discountType);
+    return withPrevious(`- Aditivo — ${RIDER_LABELS[field]}: ${riderDisplay(field, value, discountType)}`, prevText);
   });
 }
 
