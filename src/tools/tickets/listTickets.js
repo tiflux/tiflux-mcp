@@ -44,8 +44,9 @@ const { zeroFillTemporalBuckets, isoWeekRangeLabel } = require('../_shared/tempo
 const { slugToNumber, validSlugs } = require('./createdByWayOf');
 const { lastAnswerLabel } = require('../_shared/ticketLabels');
 const {
-  GROUP_BY_VALUES, groupByLabel, groupByKind, hasDateAxis, renderDimension, renderPeriodResponsible
+  GROUP_BY_VALUES, groupByLabel, groupByKind, hasDateAxis, isClientSideGroupBy, renderDimension, renderPeriodResponsible
 } = require('./groupByRender');
+const { countTicketsByCatalog, MAX_TICKETS: MAX_CATALOG_TICKETS } = require('./catalogGroupBy');
 const {
   MAX_FILTER_IDS, capFilterIds, capIdFilters, normalizeRequestorEmails, clampListLimit, resolveStageAcrossDesks
 } = require('./ticketListFilters');
@@ -476,7 +477,7 @@ const schema = {
 - Status sozinho (filter_by/is_closed) NÃO basta: exige MESA ou outro recorte forte (cliente, solicitante, responsável, stage_ids, período, período de atualização (update_start_datetime/update_end_datetime), sla_expiring_before, search com 3+ caracteres, catálogo, prioridade, group_by). search mais curto só vale junto com a mesa (ou outro recorte). Busca ampla sem recorte → PERGUNTE a mesa antes de chamar.
 - Nome de MESA/equipe ("tickets do tuitui", "do Suporte") = desk_name. Nome de PESSOA: "tickets do João"/"abertos pelo João" = solicitante (requestor_email/requestor_ids); "atribuídos ao João"/"com o João" = responsible_name. client_name só se o usuário disser "cliente"/"empresa" ou der nome corporativo. Na dúvida entre mesa e pessoa, pergunte.
 - date_type="solved_in_time" (data de fechamento) exige filter_by "closed" (assumido se omitido), "canceled" ou "all"; com "open" é erro.
-- stage_name, catalog_query e priority_name exigem mesa; stage_ids, services_catalogs_item_ids e priority_ids, não.
+- stage_name, catalog_query, priority_name e group_by de catálogo ("catalog"/"catalog_area"/"catalog_item") exigem mesa; stage_ids, services_catalogs_item_ids e priority_ids, não.
 
 **Receitas:**
 - fechados por mês na mesa X → desk_name + date_type="solved_in_time" + filter_by="closed" + group_by="month"
@@ -485,6 +486,7 @@ const schema = {
 - abertos hoje na mesa X → desk_name + date_type="created_at" + filter_by="all" + período
 - cancelados no período → filter_by="canceled" + date_type="solved_in_time" + desk_name (mesmo com período, pergunte a mesa se não vier)
 - tickets de um catálogo → catalog_query="infraestrutura" + desk_name
+- chamados por área de catálogo na mesa X no último trimestre → desk_name + período + group_by="catalog_area" (UMA chamada, conta exato; por catálogo: "catalog"; por item: "catalog_item"; mesa obrigatória; até ${MAX_CATALOG_TICKETS.toLocaleString('pt-BR')} tickets no recorte — acima, encurte o período)
 - prioridade alta → priority_name="alta" + desk_name
 - SLA a vencer hoje na mesa X → desk_name + sla_expiring_before=fim do dia + limit=200 (cada linha traz o vencimento)
 - fechados fora do prazo em 2025 na mesa X → desk_name + date_type="solved_in_time" + filter_by="closed" + período de 2025 + limit=200; conte os itens com "solução fora do prazo" (group_by não traz SLA). Se o total passar da página, pagine até o fim ou avise que a contagem é parcial
@@ -523,7 +525,9 @@ const schema = {
       group_by: {
         type: 'string',
         enum: GROUP_BY_VALUES,
-        description: 'Agrupa a CONTAGEM de tickets em vez de listar (resumo com a quantidade por grupo, não a lista). "day"/"week"/"month" agrupam por período (combine com date_type + start/end) para comparação/tendência; períodos sem tickets aparecem com contagem 0 quando start/end são informados. "desk" agrupa por mesa (ex: "tickets em aberto por mesa", "mesas com SLA em risco"). "responsible", "stage", "client" e "status" agrupam por responsável, estágio, cliente e status, ordenados da maior contagem para a menor; cada grupo traz o ID para seguir com responsible_ids/stage_ids/client_ids, tickets sem responsável saem como "(sem responsável)" e homônimos ficam em linhas separadas (pelo ID). "stage" e "status" são por mesa: o mesmo nome em mesas diferentes sai em linhas diferentes, com a mesa. "day,responsible", "week,responsible" e "month,responsible" (string exata, sem espaço) cruzam período × responsável numa ÚNICA chamada, para qualquer número de pessoas — não filtre por responsible_ids nem chame uma vez por pessoa; a saída é uma tabela pessoa × período (até 16 períodos) ou, no compact e em janelas maiores, uma linha "Períodos:" com a janela inteira (abreviada com "… +N períodos omitidos da lista" quando há períodos demais) e uma linha por pessoa só com os períodos que têm ticket (período ausente = 0). Um "·" dentro de um nome sai escapado como "\\·". Com muitos grupos, a saída é cortada e a última linha diz quantos grupos e quantos tickets ficaram de fora.'
+        description: 'Agrupa a CONTAGEM de tickets em vez de listar (resumo com a quantidade por grupo, não a lista). "day"/"week"/"month" agrupam por período (combine com date_type + start/end) para comparação/tendência; períodos sem tickets aparecem com contagem 0 quando start/end são informados. "desk" agrupa por mesa (ex: "tickets em aberto por mesa", "mesas com SLA em risco"). "responsible", "stage", "client" e "status" agrupam por responsável, estágio, cliente e status, ordenados da maior contagem para a menor; cada grupo traz o ID para seguir com responsible_ids/stage_ids/client_ids, tickets sem responsável saem como "(sem responsável)" e homônimos ficam em linhas separadas (pelo ID). "stage" e "status" são por mesa: o mesmo nome em mesas diferentes sai em linhas diferentes, com a mesa. "day,responsible", "week,responsible" e "month,responsible" (string exata, sem espaço) cruzam período × responsável numa ÚNICA chamada, para qualquer número de pessoas — não filtre por responsible_ids nem chame uma vez por pessoa; a saída é uma tabela pessoa × período (até 16 períodos) ou, no compact e em janelas maiores, uma linha "Períodos:" com a janela inteira (abreviada com "… +N períodos omitidos da lista" quando há períodos demais) e uma linha por pessoa só com os períodos que têm ticket (período ausente = 0). Um "·" dentro de um nome sai escapado como "\\·". Com muitos grupos, a saída é cortada e a última linha diz quantos grupos e quantos tickets ficaram de fora. ' +
+          '"catalog", "catalog_area" e "catalog_item" contam por catálogo, área de catálogo (rótulo "Catálogo › Área") e item de catálogo (com o ID para seguir com services_catalogs_item_ids), EXATO no período/filtros, numa chamada: EXIGEM UMA mesa (desk_name ou um único desk_ids; sem mesa é erro: pergunte a mesa). O MCP lê os tickets do recorte (até 10 páginas) e conta pelo catálogo gravado em cada ticket; tickets sem catálogo saem na linha "(sem catálogo)"; a soma das linhas é o total. Repasse os números como vierem, com os avisos ⚠️. ' +
+          `Até ${MAX_CATALOG_TICKETS.toLocaleString('pt-BR')} tickets no recorte: acima disso é erro (nada é contado) — encurte o período (ex.: um mês por vez) ou afunile (filter_by, services_catalogs_item_ids, responsável, cliente) e chame de novo. Com catalog_query, só os tickets cujo catálogo, área ou item contém o termo são contados (catalog_query + services_catalogs_item_ids = união dos dois). Se a leitura parar no meio (tempo ou limite de requisições), a contagem sai PARCIAL com aviso ⚠️ de quantos tickets foram lidos. Uma chamada por vez, nunca em paralelo.`
       },
       sla_expiring_before: {
         type: 'string',
@@ -628,7 +632,47 @@ function renderSimpleGroupBy({ buckets, groupBy, unitLabel, dtSuffix, agg, filte
   return footerStr ? `${out}\n${footerStr}` : out;
 }
 
-async function execute(args, { api, verbosity, verbosityExplicit }) {
+/**
+ * group_by de catalogo (catalog/catalog_area/catalog_item) exige UMA mesa: o catalogo e da
+ * mesa. Erro de validacao local, sem chamar a API (como catalog_query). desk_ids prevalece
+ * sobre desk_name, como no resto do slice.
+ */
+function catalogGroupByDeskError(deskIds, deskName, groupBy) {
+  const ids = deskIds ? [...new Set(String(deskIds).split(',').map(id => id.trim()).filter(Boolean))] : [];
+  if (ids.length === 1 || (ids.length === 0 && deskName)) return null;
+  const problem = ids.length > 1
+    ? `Foram informadas ${ids.length} mesas: a contagem por catálogo é de UMA mesa por vez.`
+    : 'O catálogo de serviço é configurado por mesa: a contagem por catálogo precisa de uma mesa.';
+  return errorResponse(
+    `**❌ group_by="${groupBy}" requer uma mesa**\n\n` +
+    `${problem}\n\n` +
+    `Informe **desk_name** (ou um único **desk_ids**) junto com \`group_by="${groupBy}"\`. ` +
+    `*Se o usuário não disse a mesa, pergunte qual mesa ele quer consultar.*`
+  );
+}
+
+/**
+ * group_by de catalogo: o MCP le os tickets do recorte e conta pelo catalogo de cada um
+ * (catalogGroupBy.js), sem mandar o group_by a API, e reusa o mesmo render das dimensoes (renderGroupByResponse → renderDimension).
+ */
+async function renderCatalogGroupBy({ api, filters, group_by, catalog_query, services_catalogs_item_ids, filterWarnings, deadlineMs, ...rest }) {
+  const counted = await countTicketsByCatalog({
+    api, filters, groupBy: group_by, catalogQuery: catalog_query, explicitItemIds: services_catalogs_item_ids, deadlineMs
+  });
+  if (counted.error) return counted.response;
+  // Nada contado E contagens que falharam: "nenhum ticket" seria falso.
+  if (counted.buckets.length === 0 && counted.incomplete) {
+    return errorResponse(
+      `**❌ Não foi possível contar por ${groupByLabel(group_by)}**\n\n` +
+      counted.warnings.map(w => `⚠️ ${w}`).join('\n') +
+      `\n\n*Chame de novo em instantes ou encurte o período.*`
+    );
+  }
+  const response = { data: { buckets: counted.buckets, total: counted.agg }, total: counted.agg };
+  return renderGroupByResponse({ api, response, filters, filterWarnings: [...filterWarnings, ...counted.warnings], group_by, ...rest });
+}
+
+async function execute(args, { api, verbosity, verbosityExplicit, deadlineMs }) {
   // Verbosidade base (sem compact automatico): group_by, lista vazia e erros.
   // O compact automatico (F4) e decidido apos o fetch, pela quantidade de itens.
   const v = listVerbosity({ verbosity, verbosityExplicit }).verbosity;
@@ -694,6 +738,11 @@ async function execute(args, { api, verbosity, verbosityExplicit }) {
       `*Para filtrar sem mesa, use stage_ids com os IDs exatos (via search_stage).*`
     );
   }
+  // group_by de catalogo: contado pelo MCP, exige uma mesa (antes de qualquer chamada).
+  const clientSideGroupBy = isClientSideGroupBy(group_by);
+  const catalogDeskError = clientSideGroupBy ? catalogGroupByDeskError(desk_ids, desk_name, group_by) : null;
+  if (catalogDeskError) return catalogDeskError;
+
   // search curto ("ab") casa com quase tudo (titulo, cliente, mesa, numero...): so conta
   // como recorte forte a partir de 3 caracteres. Mais curto continua valido junto com a
   // mesa (ou outro recorte) e vai para a API normalmente.
@@ -814,7 +863,8 @@ async function execute(args, { api, verbosity, verbosityExplicit }) {
     let finalCatalogItemIds = services_catalogs_item_ids || null;
     let catalogWarning = null;
 
-    if (catalog_query) {
+    // No group_by de catalogo, catalog_query filtra os tickets lidos (catalogGroupBy.js).
+    if (catalog_query && !clientSideGroupBy) {
       if (!finalDeskId) {
         return errorResponse(
           `**❌ catalog_query requer mesa**\n\n` +
@@ -850,7 +900,7 @@ async function execute(args, { api, verbosity, verbosityExplicit }) {
     // Enforce o contrato da API /tickets (max 15 IDs, sem duplicados) tanto para
     // catalog_query expandido quanto para services_catalogs_item_ids cru. Enviar >15
     // resultaria em 422 (erro 42201); aqui cortamos com aviso honesto ao usuario.
-    if (finalCatalogItemIds) {
+    if (finalCatalogItemIds && !clientSideGroupBy) {
       const { ids, capped, total } = capFilterIds(finalCatalogItemIds);
       finalCatalogItemIds = ids;
       if (capped) {
@@ -944,7 +994,7 @@ async function execute(args, { api, verbosity, verbosityExplicit }) {
     const finalLimit = clampListLimit(limit);
     if (finalRequestorIds) filters.requestor_ids = finalRequestorIds;
     if (finalRequestorEmail) filters.requestor_email = finalRequestorEmail;
-    if (finalCatalogItemIds) filters.services_catalogs_item_ids = finalCatalogItemIds;
+    if (finalCatalogItemIds && !clientSideGroupBy) filters.services_catalogs_item_ids = finalCatalogItemIds;
     if (finalPriorityIds) filters.priority_ids = finalPriorityIds;
     if (offset) filters.offset = parseInt(offset);
     if (finalLimit) filters.limit = finalLimit;
@@ -952,7 +1002,7 @@ async function execute(args, { api, verbosity, verbosityExplicit }) {
     // effectiveFilterBy pode ser 'closed' (assumido) ou o filter_by original
     if (effectiveFilterBy) filters.filter_by = effectiveFilterBy;
     if (date_type) filters.date_type = date_type;
-    if (group_by) filters.group_by = group_by;
+    if (group_by && !clientSideGroupBy) filters.group_by = group_by;
     if (sla_expiring_before) filters.sla_expiring_before = sla_expiring_before;
     if (start_datetime) filters.start_datetime = start_datetime;
     if (end_datetime) filters.end_datetime = end_datetime;
@@ -960,6 +1010,31 @@ async function execute(args, { api, verbosity, verbosityExplicit }) {
     if (search) filters.search = search;
     if (update_start_datetime) filters.update_start_datetime = update_start_datetime;
     if (update_end_datetime) filters.update_end_datetime = update_end_datetime;
+
+    // No group_by de catalogo, catalog_query sem IDs nao vira lista de IDs: o eco diz o recorte.
+    const catalogEntryIds = finalCatalogItemIds || (clientSideGroupBy && catalog_query ? 'itens que casam' : null);
+    // Entradas de filtros compartilhadas entre todos os caminhos de saida
+    const filterEntries = buildFilterEntries({
+      finalDeskIds, resolvedDeskInfo,
+      finalClientIds, client_name,
+      finalStageIds, stage_name,
+      finalResponsibleIds, responsible_name,
+      requestor_ids: finalRequestorIds, requestor_email: finalRequestorEmail,
+      finalCatalogItemIds: catalogEntryIds, catalog_query,
+      finalPriorityIds, priority_name,
+      effectiveFilterBy, filterByAssumed, is_closed, filter_by,
+      date_type, start_datetime, end_datetime,
+      group_by, sla_expiring_before,
+      search, update_start_datetime, update_end_datetime,
+      created_by_way_of
+    });
+
+    if (clientSideGroupBy) {
+      return await renderCatalogGroupBy({
+        api, filters, group_by, catalog_query, services_catalogs_item_ids: finalCatalogItemIds,
+        filterWarnings, deadlineMs, filterEntries, date_type, start_datetime, end_datetime, filterByAssumed, v, verbosityExplicit
+      });
+    }
 
     // Chamar API para listar tickets
     const response = await api.listTickets(filters);
@@ -973,22 +1048,6 @@ async function execute(args, { api, verbosity, verbosityExplicit }) {
         `*Verifique os filtros informados e suas permissões.*`
       );
     }
-
-    // Entradas de filtros compartilhadas entre todos os caminhos de saida
-    const filterEntries = buildFilterEntries({
-      finalDeskIds, resolvedDeskInfo,
-      finalClientIds, client_name,
-      finalStageIds, stage_name,
-      finalResponsibleIds, responsible_name,
-      requestor_ids: finalRequestorIds, requestor_email: finalRequestorEmail,
-      finalCatalogItemIds, catalog_query,
-      finalPriorityIds, priority_name,
-      effectiveFilterBy, filterByAssumed, is_closed, filter_by,
-      date_type, start_datetime, end_datetime,
-      group_by, sla_expiring_before,
-      search, update_start_datetime, update_end_datetime,
-      created_by_way_of
-    });
 
     // Modo agregado: API retorna { group_by, date_type, total, buckets } em vez de lista.
     if (group_by) {

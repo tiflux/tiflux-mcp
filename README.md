@@ -360,7 +360,7 @@ As linhas `**Código:**` e `**Mensagem:**` não mudam de formato. Hoje a dica au
 | `Can't close/cancel ticket with active equipment loans` | devolva o empréstimo de equipamento pela interface do TiFlux |
 | `This ticket has pre appointment(s), remove or complete them to close` | `list_pre_appointments` e conclua ou remova |
 | `This desk requires at least one 'file' to open a ticket` | anexe um arquivo em `files_base64` no `create_ticket` |
-| `Resource group can not be blank` | a mesa exige equipamento, que o `create_ticket` não envia: abra pela interface do TiFlux ou em outra mesa |
+| `Resource group can not be blank` | a mesa exige grupo de recurso ou equipamento: chame `create_ticket` de novo com `equipment_group_id` (`list_equipment_groups`) ou `equipment_id` (`list_equipments`) |
 
 A genérica `Can not be blank` não ganha dica (o campo já aparece em `Detalhes:`). Também na v2.72.0: `update_ticket` com `desk_id` inexistente **sem** `stage_id` responde `**Mesa <id> não encontrada**` com `Código`/`Mensagem` + `list_desks` (antes: `**Erro ao buscar estagios da mesa ID N**`, sem `Como resolver`).
 
@@ -427,7 +427,9 @@ Comprehensive ticket information including:
 **New in v2.43.0:** Hierarchy (parent/child tickets), requestor, checklists summary, equipment, SLA sub-fields, priority/desk/client sub-fields, and cleanup of phantom fields (tags, closed_at).
 
 ### create_ticket
-Create a new ticket in Tiflux. **Required:** `title`, `description`, the client (`client_id` or `client_name`) and the desk (`desk_id` or `desk_name`). Priority, catalog item and requestor may be required by the desk (see `required_fields` in `get_desk`). When creating several tickets, resolve the client and the desk once (`search_client` / `list_desks`) and reuse the IDs.
+Create a new ticket in Tiflux. **Required:** `title`, `description`, the client (`client_id` or `client_name`) and the desk (`desk_id` or `desk_name`). When creating several tickets, resolve the client and the desk once (`search_client` / `list_desks`) and reuse the IDs.
+
+**Fields the desk may require (new in v2.89.0):** priority **or** catalog item, plus requestor data (name, email, phone, extension), a resource group/equipment or an attachment. If the API rejects the ticket for a required field, ask the user for what is missing (all at once, if the desk's other requirements are known from `get_desk`) and call again with the field: `requestor_ramal` (e.g. `"2041"`), `equipment_group_id` or `equipment_id` (e.g. `15`), `priority_id`, `services_catalogs_item_id`, `requestor_telephone`, `files_base64`. The MCP does not pre-check: the API error comes back as usual (`Código:` / `Mensagem:`).
 
 **Parameters:**
 - `title` (string, required): Ticket title
@@ -436,14 +438,18 @@ Create a new ticket in Tiflux. **Required:** `title`, `description`, the client 
 - `client_name` (string, **required: `client_id` or `client_name`**): Client (company) name for automatic search. Use only when the user says "client" or "company" explicitly; for a person, use `requestor_name`.
 - `desk_id` (number, **required: `desk_id` or `desk_name`**): Desk ID. Use `list_desks` to find it.
 - `desk_name` (string, **required: `desk_id` or `desk_name`**): Desk/team name for automatic search. Accepts partial names — e.g. `"cansados"` resolves to `"Dev - Cansados"` (see Smart Name Resolution). **Prefer this when the user references a name without qualifying the entity.**
-- `priority_id` (number, may be required by the desk): Priority ID. See `required_fields` in `get_desk`; the desk's priorities are in `list_desk_priorities`.
-- `services_catalogs_item_id` (number, may be required by the desk): Service catalog item ID. See `required_fields` in `get_desk`; the desk's items are in `search_catalog_item`.
+- `priority_id` (number, may be required by the desk): Priority ID. The desk may require a priority **or** a catalog item; the desk's priorities are in `list_desk_priorities`.
+- `services_catalogs_item_id` (number, may be required by the desk): Service catalog item ID. The desk may require a priority **or** a catalog item; the desk's items are in `search_catalog_item`.
 - `catalog_item_name` (string, optional): Catalog item name for automatic search (alternative to services_catalogs_item_id, requires desk_id or desk_name)
 - `status_id` (number, optional): Status ID
 - `requestor_id` (number, optional): Requestor ID (person who opens the ticket, must belong to the selected client). This is the **canonical link** — prefer it when you know the ID. Highest precedence: if provided, it is used directly with no resolution.
 - `requestor_name` (string, optional): Requestor name. Used **only** when neither `requestor_id` nor `requestor_email` is provided. The MCP attempts to resolve it to an existing `requestor_id` (avoids creating a "ghost" requestor) via `GET /requestors`, falling back to the client-scoped `GET /clients/{id}/requestors` on 403. Multiple matches → returns a list to disambiguate; no match → sends the name as-is (the API resolves/creates the requestor).
 - `requestor_email` (string, optional): Requestor email. The MCP automatically attempts to resolve it to an existing `requestor_id` by searching the client's requestors (the canonical link). **One match → uses the `requestor_id` and drops the raw email; zero matches → keeps the raw email as a fallback; multiple matches → returns a list to disambiguate.** Has precedence over `requestor_name`.
-- `requestor_telephone` (string, optional): Requestor phone
+- `requestor_telephone` (string, optional; the desk may require it): Requestor phone
+- `requestor_ramal` (string, optional; the desk may require it — **new in v2.89.0**): Requestor phone extension, e.g. `"2041"`. If the API asks for it, ask the user and call again.
+- `equipment_group_id` (number, optional; the desk may require a resource — **new in v2.89.0**): Resource group (equipment group) ID, e.g. `15`. A resource group **or** an equipment satisfies the desk's requirement. Groups in `list_equipment_groups`.
+- `equipment_id` (number, optional; the desk may require a resource — **new in v2.89.0**): Equipment (resource) ID linked to the ticket, e.g. `321`. Equipment **or** resource group satisfies the requirement. Equipment in `list_equipments`.
+  `equipment_id` / `equipment_group_id` that is not a positive integer is refused before calling the API (`ValidationError`), instead of the ticket being created without the resource.
 
 > **Requestor precedence (v2.18.0):** the canonical link is `requestor_id`. The MCP resolves email and name to `requestor_id` automatically when a matching registration exists, in the order **`requestor_id` > `requestor_email` > `requestor_name`**. When email or name resolves to an ID, the individual fields (name/email/telephone) are dropped from the payload so the registered requestor is linked instead of a loose/ghost entry. A raw email is only sent when no registration matches.
 - `responsible_id` (number, optional): Responsible user ID
@@ -628,7 +634,7 @@ List tickets with filtering options. Catalog and priority are automatically show
 - `is_closed` (boolean, optional): Legacy status flag. Prefer `filter_by` for more granular control. `is_closed: true` = only closed; `is_closed: false` = only open.
 - `filter_by` (string, optional): Status filter with precedence over `is_closed`: "open" (open tickets only), "closed" (resolved/closed, excludes cancelled), "canceled" (cancelled only — robust with custom status names), or "all" (all statuses). Rule: "all" = open + closed + cancelled; under `date_type="solved_in_time"` (only closed or cancelled tickets have a closing date), "all" returns closed + cancelled together. **If omitted with `date_type="solved_in_time"`, the MCP assumes `"closed"` and announces this in the response** — use `"all"` to include cancelled too.
 - `date_type` (string, optional): Date axis for filtering: "created_at" (creation date, default) or "solved_in_time" (**closing date** — also recorded on cancellation; cleared again on reopen). Accepts timezone offsets beyond Z (e.g., `-03:00`). **`date_type="solved_in_time"` + `filter_by="open"` is contradictory — the MCP returns an error immediately, without calling the API.**
-- `group_by` (string, optional): Aggregates the ticket COUNT instead of returning the list. One of 11 exact values: `day`, `week`, `month`, `desk`, `responsible`, `stage`, `client`, `status`, `day,responsible`, `week,responsible`, `month,responsible` (no space after the comma — the API validates the exact string). "day"/"week"/"month" group by period (combine with `date_type` + date range); "desk" groups by desk; "responsible"/"stage"/"client"/"status" group by that dimension; "<period>,responsible" crosses period × responsible in **a single call, for any number of people** (do not filter by `responsible_ids` nor call once per person). The API returns `{ group_by, date_type, total, buckets }` — bucket shapes and the rendered output are described in "`group_by` by dimension and by period × responsible" below. Use for comparison/trend (e.g., "opened per day this week"), per-desk breakdowns, rankings ("who closed the most") and team-performance tables. **When `start_datetime`/`end_datetime` are provided and at least 1 bucket is returned, missing periods in the window are zero-filled (e.g., "2026-02" between "2026-01" and "2026-03" appears with count 0).** The window's labels use the calendar of the offset `start_datetime` was written in (`-03:00` → Brasília; `Z`/plain date → UTC), so no out-of-range row appears at the edges.
+- `group_by` (string, optional): Aggregates the ticket COUNT instead of returning the list. One of 14 exact values: `day`, `week`, `month`, `desk`, `responsible`, `stage`, `client`, `status`, `day,responsible`, `week,responsible`, `month,responsible` (no space after the comma — the API validates the exact string), and `catalog`, `catalog_area`, `catalog_item` (**new in v2.89.0** — counted by the MCP, not sent to the API; **require one desk**; see "`group_by` by service catalog" below). "day"/"week"/"month" group by period (combine with `date_type` + date range); "desk" groups by desk; "responsible"/"stage"/"client"/"status" group by that dimension; "<period>,responsible" crosses period × responsible in **a single call, for any number of people** (do not filter by `responsible_ids` nor call once per person). The API returns `{ group_by, date_type, total, buckets }` — bucket shapes and the rendered output are described in "`group_by` by dimension and by period × responsible" below. Use for comparison/trend (e.g., "opened per day this week"), per-desk breakdowns, rankings ("who closed the most") and team-performance tables. **When `start_datetime`/`end_datetime` are provided and at least 1 bucket is returned, missing periods in the window are zero-filled (e.g., "2026-02" between "2026-01" and "2026-03" appears with count 0).** The window's labels use the calendar of the offset `start_datetime` was written in (`-03:00` → Brasília; `Z`/plain date → UTC), so no out-of-range row appears at the edges.
 - `sla_expiring_before` (string, optional): Filters OPEN (and non-stopped) tickets whose RESOLUTION SLA (`solve_expiration`) is due before the given ISO 8601 datetime, including already overdue. Use for "SLA at risk" (e.g., pass end-of-today). Combine with `group_by=desk` for "desks with SLA at risk".
 - `start_datetime` (string, optional): Start date/time filter in ISO 8601 format (e.g., "2024-05-15T00:00:00Z"). Filters tickets with date >= start_datetime
 - `end_datetime` (string, optional): End date/time filter in ISO 8601 format (e.g., "2024-05-15T23:59:59Z"). Filters tickets with date <= end_datetime
@@ -714,6 +720,28 @@ When the ticket is closed or cancelled (`sla_info.solved_in_time` present), the 
   - `rich`, up to 16 periods (13 weeks of a quarter, 12 months of a year): pivot table `| Responsável | 2026-W36 (31/08–06/09) | … | Total |`, one row per person (`Ana Souza #123`), absent cells as `0`, and a final `| **Total** |` row.
   - `rich` with more than 16 periods (e.g. `day,responsible` over a quarter) and `compact` always: a `Períodos:` line with every label of the window (weeks with their dates) followed by one line per person with only the non-zero periods — `Ana Souza #123 (total 40): 2026-W44:3 · 2026-W45:5` (a period missing from the person's line = 0). When the window has too many periods for the line (~6k characters, e.g. more than ~460 days), the list is abbreviated and ends with `… +N períodos omitidos da lista (até <last period>)`; each person's line still carries every period with tickets. In `rich`, a notice suggests a coarser granularity (`week,responsible` / `month,responsible`) or a smaller window.
 - **Response ceiling**: the API returns every group without pagination, so the whole output (header, `Períodos:` line and rows) is kept within ~40k characters, cut on a row boundary, and ends with `… +N grupos não exibidos, somando X tickets (total geral T)` (`responsáveis` instead of `grupos` in period × responsible) — shown + not shown always equals the total. Names coming from the API are flattened to a single line and, in the `compact` and per-line formats, a `·` inside a name is escaped as `\·`, so a name can never forge an entry. A `rich` output that would exceed the ceiling without an explicit verbosity switches to `compact` first (with the automatic-compact notice); an explicit `rich` is only cut.
+
+**`group_by` by service catalog — exact in the period (new in v2.89.0):** `catalog`, `catalog_area` and `catalog_item` count tickets per service catalog, catalog area and catalog item, **exactly**, for any period (last week, last month, last quarter) and with the same filters as the call (`date_type`, `filter_by`, client, responsible…). The API has no catalog `group_by` yet, so, until it does, the MCP **reads the tickets of the slice** and counts them by the catalog stored in each ticket; this `group_by` is never sent to the API:
+
+1. **Requires one desk** (`desk_name` or a single `desk_ids`). Without a desk (or with several desks) the MCP returns a validation error asking for the desk, without calling the API.
+2. Reads the slice in pages (`GET /tickets` with the same filters, `limit=200`, `offset` 1..N; concurrency 4, 40 s budget) and groups each ticket by its `services_catalog` (`catalog_name`, `area_name`, `item_name`, `id`) — the same data shown in the listing's `Catálogo: X › Y › Z` line. A ticket in an item that is inactive or was removed from the desk counts in its own item, area and catalog; tickets without catalog are the row `(sem catálogo)`. **The rows add up to the slice total.**
+3. Rows are labelled `Catálogo`, `Catálogo › Área` (namesake areas in different catalogs never merge) and `Catálogo › Área › Item`, from the highest count to the lowest; the item row carries the `services_catalogs_item_id` to follow up with `services_catalogs_item_ids` (rich: `| Catálogo › Área › Item | ID | Quantidade |`; compact: `TI › Redes › VPN #21:6`; namesake items stay in separate rows by ID).
+4. **Up to 2,000 tickets in the slice per call (10 pages).** The first page brings the total (`X-Total-Items`); above 2,000 **nothing is counted** (no partial count): the answer is an error with the total found (`**Mensagem:** O recorte tem N tickets…`) asking to shorten the period (e.g. one month at a time) or narrow the slice (`filter_by`, `services_catalogs_item_ids`, responsible, client, stage).
+5. `catalog_query` keeps only the tickets whose catalog, area or item contains the term (case- and accent-insensitive — the same rule as the desk item search); it filters after reading, so it does not reduce the 2,000 limit. `services_catalogs_item_ids` alone (up to 15) goes to the API as a filter. `catalog_query` + `services_catalogs_item_ids` count the **union** (tickets matching the term or in one of the IDs), the same as the plain listing.
+6. If a page fails, the time budget runs out or the API answers `429` (after the HTTP client's own retry; the MCP then stops reading to protect the organization's quota of 120 requests/min) midway, the count is **partial** and says so: `⚠️ Contagem PARCIAL: lidos X de N tickets do recorte (…)`. A failure on the first page is an error (`Código`/`Mensagem`).
+7. **Cost:** up to 10 `GET /tickets` calls (one per page of 200). Make **one call at a time**, not in parallel. Same output format and ~40k ceiling as the other dimensions; zero tickets → the usual `nenhum ticket no período/filtros informados` text. Provisional until the API delivers the catalog `group_by` (#104890).
+
+**Example — tickets per catalog area in a desk, last quarter (one call):**
+```json
+{
+  "desk_name": "Suporte",
+  "date_type": "created_at",
+  "filter_by": "all",
+  "start_datetime": "2026-09-01T00:00:00-03:00",
+  "end_datetime": "2026-11-30T23:59:59-03:00",
+  "group_by": "catalog_area"
+}
+```
 
 **Example — closed per week × responsible, last 3 months (one call):**
 ```json
@@ -2194,7 +2222,7 @@ Fill or clear a single checklist field for a ticket. One field per call (1:1 wit
 - `403`: No permission or no Tickets license
 
 ### list_ticket_answers
-List answers (communications with the client) of a specific ticket, paginated.
+List answers (communications with the client) of a specific ticket, paginated. To analyse the conversations of **several** tickets (complaint reasons, tone, who took long), use [`get_tickets_conversations`](#get_tickets_conversations) — up to 20 tickets per call.
 
 **Parameters:**
 - `ticket_number` (integer, required): Ticket number to list answers from
@@ -2214,6 +2242,44 @@ Each answer includes:
   "ticket_number": 123,
   "offset": 1,
   "limit": 20
+}
+```
+
+### get_tickets_conversations
+**New in v2.89.0.** Reads the conversation of **several tickets in one call** (1 to 20), already summarized, for batch analysis: complaint reasons, tone, who took long, what the client asked. For a single ticket use `get_ticket` + `list_ticket_answers`; to count tickets use `list_tickets` with `group_by`.
+
+**Parameters:**
+- `ticket_numbers` (string or array, required): Ticket numbers, comma-separated or as a list, 1 to 20 (e.g. `"123,456,#789"` or `[123, 456]`). Accepts `#123`; duplicates are removed. More than 20 → validation error without calling the API.
+- `include_internal_communications` (boolean, optional, default `false`): Also merges the ticket's internal communications into the timeline (`GET /tickets/{n}/internal_communications`).
+
+**Per ticket** (concurrency 4, 40 s budget): `GET /tickets/{n}` (header and description) and `GET /tickets/{n}/answers?limit=200` (the API returns newest first; the MCP shows them in **chronological order**).
+
+**Returns:** one block per ticket read, starting with `**<i>. Ticket #N**`, one field per line:
+```
+**1. Ticket #123**
+**Título:** Impressora não imprime
+**Cliente:** ACME
+**Mesa:** Suporte N1
+**Estágio:** Em andamento
+**Responsável:** Ana
+**Status:** Aberto | criado 2026-12-01 09:12 | 6 respostas
+**Descrição:** <markdown, cut>
+- 2026-12-01 09:30 · Ana (atendente · TiFlux Web): <cut text>
+- 2026-12-01 10:02 · João (cliente · E-mail): <cut text>
+- … 3 respostas do meio omitidas (veja list_ticket_answers #123)
+- 2026-12-03 16:40 · Ana (atendente · TiFlux Web): <cut text>
+```
+- **Role:** `atendente` when the answer has a `user_id` > 0; `cliente` otherwise (answers received by email, from the client portal or registered on behalf of the client). The origin uses the same labels as `list_ticket_answers`. Closed tickets add `fechado <date>` to the `Status` line.
+- **Cuts** (compact / rich): description 300 / 800 characters, each answer 200 / 600, always with `…`. Before the cut, images become `[imagem]` and links keep only their text (`[link]` when empty), so long URLs (e.g. pre-signed S3 links in e-mail signatures) don't use up the excerpt. The full text of an answer is in `get_ticket_answer`. Text is flattened to one line and a leading `#` is escaped (`\#`).
+- **Budget:** each ticket gets ~40,000 / number of tickets characters (at least 1,800). When the answers do not fit, the first and the latest answers are kept and a line says how many were omitted. A ticket with more than 200 answers says how many older ones were not read. The whole result stays within ~40,000 characters.
+- **Failures don't break the batch:** `Ticket #N: não encontrado` (404), the Tickets-license text (403 `40304`; if every ticket is refused, the usual license error), `Ticket #N: erro <code>` for others.
+- **Footer:** `Lidos: X de Y.`; when the time runs out or a ticket fails with a transient error, `Não lidos: #a, #b → chame de novo com ticket_numbers="a,b".`; and the batch hint: for more than 20 tickets, get the numbers with `list_tickets` (compact, `limit` 200) and call in batches of 20, **one at a time, never in parallel** (API rate limit of 120 requests/min), noting each batch's conclusion before the next. On a `429` (after the HTTP client's own retry) the batch **stops querying**: the tickets not yet started go to `Não lidos` and the footer asks to wait about 1 minute before calling again. Free text (answers, communications, description, title) is emitted with every `*` escaped, so a customer's `<b>Responsável:</b>` cannot forge a `**Campo:**` line of the block.
+
+**Example:**
+```json
+{
+  "ticket_numbers": "101,102,103",
+  "include_internal_communications": false
 }
 ```
 
@@ -5295,22 +5361,22 @@ List the attendant groups (technical groups) linked to a permission group.
 
 The MCP server integrates with the following Tiflux API v2 endpoints:
 
-- `GET /tickets` - List tickets (filters incl. `search`, `update_start_datetime`/`update_end_datetime`, `sla_expiring_before`, `group_by` — by period, desk, responsible, stage, client, status and period × responsible; each item carries `sla_info` with the SLA deadlines)
-- `GET /tickets/{id}` - Retrieve ticket details (`get_ticket` also calls `GET /users/{created_by_id}` for the `Criado por` name; falls back to the ID)
-- `POST /tickets` - Create new tickets (supports multipart with file attachments via `files_base64`; `requestor_id` body field links existing requestor)
+- `GET /tickets` - List tickets (filters incl. `search`, `update_start_datetime`/`update_end_datetime`, `sla_expiring_before`, `group_by` — by period, desk, responsible, stage, client, status and period × responsible; each item carries `sla_info` with the SLA deadlines; also read in pages of 200, up to 10, by the catalog `group_by` of `list_tickets`)
+- `GET /tickets/{id}` - Retrieve ticket details (`get_ticket` also calls `GET /users/{created_by_id}` for the `Criado por` name; falls back to the ID; also read by `get_tickets_conversations` for each ticket of the batch, v2.89.0)
+- `POST /tickets` - Create new tickets (supports multipart with file attachments via `files_base64`; `requestor_id` body field links existing requestor; `requestor_ramal`, `equipment_id` and `equipment_group_id` sent by `create_ticket` since v2.89.0)
 - `PUT /tickets/{id}` - Update existing tickets (supports `requestor_id` to change the ticket's requestor; `followers` replaces the full list; `stopped`/`stop_answer` pause or resume the SLA; `ticket_reference_number` sets the parent ticket; `client_id` is never sent — the API rejects it)
 - `PUT /tickets/{id}/entities` - Update ticket custom fields (`200`, or `207` with `error_code` 20701 and one error per rejected item — shown as a partial update)
 - `PUT /tickets/{ticket_number}/cancel` - Cancel specific ticket
 - `PUT /tickets/{ticket_number}/close` - Close specific ticket
 - `PUT /tickets/{ticket_number}/reopen` - Reopen closed or canceled ticket (supports optional `disapproval_reason`)
 - `POST /tickets/{ticket_number}/answers` - Create ticket answer (client communication)
-- `GET /tickets/{ticket_number}/answers` - List ticket answers (client communications), paginated
+- `GET /tickets/{ticket_number}/answers` - List ticket answers (client communications), paginated (also read by `get_tickets_conversations` with `limit=200`, v2.89.0)
 - `GET /tickets/{ticket_number}/answers/{id}` - Get specific ticket answer with attached files
 - `DELETE /tickets/{ticket_number}/answers/{id}` - Remove a ticket answer (`delete_ticket_answer`)
 - `POST /tickets/{ticket_number}/client-answers` - Create an answer on behalf of the client (`create_client_answer`). Multipart: `name`, `author_name`, `files[]` (up to 10, 25MB each). Administrators only.
 - `DELETE /ticket_answers/{ticket_answer_id}/files/{id}` - Remove a file from a ticket answer (`delete_ticket_answer_file`)
 - `GET /tickets/{ticket_number}/histories` - Get ticket event history (timeline) with optional filters
-- `GET /tickets` - List tickets with filters (supports `requestor_ids`, `requestor_email`, `services_catalogs_item_ids`, `priority_ids` query params; every `*_ids` filter accepts at most 15 IDs without duplicates — the MCP dedups and cuts with a warning; `requestor_email` is compared exactly, so the MCP sends it in lowercase; response includes `services_catalog` and `priority` per ticket). Also supports `group_by` for aggregated counts — 11 exact values: `day`, `week`, `month`, `desk`, `responsible`, `stage`, `client`, `status`, `day,responsible`, `week,responsible`, `month,responsible` — and returns `{ group_by, date_type, total, buckets: [...] }` instead of a ticket list. Buckets are `{period, count}` for `day`/`week`/`month`/`desk`; the dimension buckets also carry the ID (`responsible_id`, `client_id`, `stage_id`, `status_id`), `stage`/`status` carry the `desk` too, and period × responsible carries `responsible` + `responsible_id` (see "`group_by` by dimension and by period × responsible" under `list_tickets`). **Note:** `group_by` and the aggregated response shape are not documented in the public Swagger as of 2026-11-23; the feature was added in api_rails ticket #96694 and is live in production for `day`/`week`/`month`/`desk`; the dimension and period × responsible values require the API release that accepts them (an older API answers `422`). Used internally by `get_tickets_comparison` (2 calls per invocation, which still accepts only `day`/`week`/`month`/`desk`) and `list_tickets` (with `group_by` param). A documentation request has been registered with the API team. Each list item's `sla_info.attend_sla`/`attend_sla_solution` (verdict on closed tickets), `created_at`/`sla_info.solved_in_time` (duration) and `last_answer_type` are shown by `list_tickets` in both modes (v2.81.0).
+- `GET /tickets` - List tickets with filters (supports `requestor_ids`, `requestor_email`, `services_catalogs_item_ids`, `priority_ids` query params; every `*_ids` filter accepts at most 15 IDs without duplicates — the MCP dedups and cuts with a warning; `requestor_email` is compared exactly, so the MCP sends it in lowercase; response includes `services_catalog` and `priority` per ticket). Also supports `group_by` for aggregated counts — 11 exact values: `day`, `week`, `month`, `desk`, `responsible`, `stage`, `client`, `status`, `day,responsible`, `week,responsible`, `month,responsible` — and returns `{ group_by, date_type, total, buckets: [...] }` instead of a ticket list. Buckets are `{period, count}` for `day`/`week`/`month`/`desk`; the dimension buckets also carry the ID (`responsible_id`, `client_id`, `stage_id`, `status_id`), `stage`/`status` carry the `desk` too, and period × responsible carries `responsible` + `responsible_id` (see "`group_by` by dimension and by period × responsible" under `list_tickets`). **Note:** `group_by` and the aggregated response shape are not documented in the public Swagger as of 2026-11-23; the feature was added in api_rails ticket #96694 and is live in production for `day`/`week`/`month`/`desk`; the dimension and period × responsible values require the API release that accepts them (an older API answers `422`). Used internally by `get_tickets_comparison` (2 calls per invocation, which still accepts only `day`/`week`/`month`/`desk`) and `list_tickets` (with `group_by` param). A documentation request has been registered with the API team. Each list item's `sla_info.attend_sla`/`attend_sla_solution` (verdict on closed tickets), `created_at`/`sla_info.solved_in_time` (duration) and `last_answer_type` are shown by `list_tickets` in both modes (v2.81.0). The catalog values of `list_tickets` `group_by` (`catalog`, `catalog_area`, `catalog_item`, v2.89.0) are **not** sent to the API: the MCP calls `GET /tickets` with `services_catalogs_item_ids=<id>` + `limit=1` once per desk catalog item (and once without item) and reads `X-Total-Items`; when the total exceeds the sum of the desk's active items, it pages the slice (`limit=200`, up to 10 pages) and counts the rest by each ticket's `services_catalog`.
 - `GET /clients` - Search/list clients (`search_client`, `list_clients`, and `client_name` auto-resolve in `list_tickets` and `create_ticket`); `X-Total-Items` → `list_clients` header `N de TOTAL` (v2.81.0)
 - `GET /clients/{id}` - Get client details (`get_client`)
 - `POST /clients` - Create a new client (`create_client`)
@@ -5360,9 +5426,9 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /desks/{id}/priorities` - Get desk priorities (`list_desk_priorities`, `update_ticket` priority_name resolution, `list_tickets` priority_name resolution)
 - `GET /desks/{id}/services-catalogs` - Get desk service catalogs (`list_desk_services_catalogs`)
 - `GET /desks/{id}/stages` - Get desk stages (`list_tickets`/`update_ticket` request `limit=200` when resolving `stage_name`)
-- `GET /desks/{id}/services-catalogs-items` - Get service catalog items (without filters lists all the desk's items, total in `X-Total-Items`; supports `?name` for server-side search by catalog/area/item name; used by `search_catalog_item` and `list_tickets` `catalog_query` resolver)
+- `GET /desks/{id}/services-catalogs-items` - Get service catalog items (without filters lists all the desk's items, total in `X-Total-Items`; supports `?name` for server-side search by catalog/area/item name; used by `search_catalog_item` and the `list_tickets` `catalog_query` resolver)
 - `POST /tickets/{ticket_number}/internal_communications` - Create internal communication
-- `GET /tickets/{ticket_number}/internal_communications` - List internal communications (`X-Total-Items` → header `N de TOTAL`, v2.81.0)
+- `GET /tickets/{ticket_number}/internal_communications` - List internal communications (`X-Total-Items` → header `N de TOTAL`, v2.81.0; also read by `get_tickets_conversations` with `include_internal_communications`, v2.89.0)
 - `GET /tickets/{ticket_number}/internal_communications/{id}` - Get specific internal communication
 - `PUT /tickets/{ticket_number}/internal_communications/{id}` - Update internal communication text (`update_internal_communication`)
 - `DELETE /tickets/{ticket_number}/internal_communications/{id}` - Remove an internal communication (`delete_internal_communication`)

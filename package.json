@@ -1,6 +1,6 @@
 {
   "name": "@tiflux/mcp",
-  "version": "2.88.0",
+  "version": "2.89.0",
   "description": "Tiflux MCP Server - Model Context Protocol integration for Claude Code and other AI clients",
   "main": "server-sdk.js",
   "bin": {

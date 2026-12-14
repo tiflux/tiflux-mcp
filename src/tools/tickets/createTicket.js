@@ -37,11 +37,13 @@ const schema = {
   name: 'create_ticket',
   description: `Criar um novo ticket no TiFlux. Mesa primeiro: nome sem qualificar = desk_name; client_name so se o usuario disser "cliente"/"empresa"; pessoa que abre o ticket = requestor_name/requestor_email.
 
-**Obrigatorios:** title, description, cliente (client_id ou client_name) e mesa (desk_id ou desk_name). Prioridade, item de catalogo e solicitante podem ser exigidos pela mesa (veja required_fields em get_desk). Antes de criar em lote, resolva cliente e mesa uma vez (search_client/list_desks) e repita os IDs.
+**Obrigatorios:** title, description, cliente (client_id ou client_name) e mesa (desk_id ou desk_name). Antes de criar em lote, resolva cliente e mesa uma vez (search_client/list_desks) e repita os IDs.
+
+**Campos que a mesa pode exigir:** prioridade OU item de catalogo, e dados do solicitante (nome, e-mail, telefone, ramal), grupo de recurso/equipamento ou anexo. Se a API recusar por campo obrigatorio, peca ao usuario o que falta (de uma vez, se souber os demais pela mesa em get_desk) e chame de novo com o campo: requestor_ramal (ex: "2041"), equipment_group_id ou equipment_id (ex: 15), priority_id, services_catalogs_item_id, requestor_telephone, files_base64.
 
 **Solicitante:** o vinculo canonico e o requestor_id. O MCP resolve requestor_email e requestor_name para requestor_id quando o cadastro existe — prioridade: requestor_id > requestor_email > requestor_name; mais de um match → lista para desambiguacao.
 
-**Campos obrigatorios do solicitante** (ex: telephone) vem de required_fields da mesa (GET /desks/{id}), nao do cadastro de solicitante. Consulte a mesa antes de exigir campos nao declarados aqui.`,
+**Campos obrigatorios do solicitante** (ex: telephone, ramal) vem da configuracao da mesa, nao do cadastro de solicitante.`,
   inputSchema: {
     type: 'object',
     properties: {
@@ -51,14 +53,17 @@ const schema = {
       client_name: { type: 'string', description: 'Nome do cliente (empresa contratante) para busca automática. Obrigatório: informe client_id ou client_name. Use apenas quando o usuário disser "cliente"/"empresa"; para pessoa, requestor_name.' },
       desk_id: { type: 'number', description: 'ID da mesa. Obrigatório: informe desk_id ou desk_name. Use list_desks.' },
       desk_name: { type: 'string', description: 'Nome da mesa/equipe para busca automática. Obrigatório: informe desk_id ou desk_name. Aceita nomes parciais (ex: "cansados" resolve para "Dev - Cansados"). Prefira este campo quando o usuário der um nome sem qualificar a entidade.' },
-      priority_id: { type: 'number', description: 'ID da prioridade. Pode ser exigido pela mesa (veja required_fields em get_desk); prioridades da mesa em list_desk_priorities.' },
-      services_catalogs_item_id: { type: 'number', description: 'ID do item de catálogo. Pode ser exigido pela mesa (veja required_fields em get_desk); itens da mesa em search_catalog_item.' },
+      priority_id: { type: 'number', description: 'ID da prioridade. A mesa pode exigir prioridade OU item de catálogo; prioridades da mesa em list_desk_priorities.' },
+      services_catalogs_item_id: { type: 'number', description: 'ID do item de catálogo. A mesa pode exigir prioridade OU item de catálogo; itens da mesa em search_catalog_item.' },
       catalog_item_name: { type: 'string', description: 'Nome do item de catálogo para busca automática (alternativa ao services_catalogs_item_id, requer desk_id ou desk_name)' },
       status_id: { type: 'number', description: 'ID do status (opcional)' },
       requestor_id: { type: 'number', description: 'ID do solicitante (pessoa fisica que abre o ticket); deve pertencer ao cliente selecionado. Prefira quando ja tiver o ID: e usado direto, sem resolucao.' },
       requestor_name: { type: 'string', description: 'Nome do solicitante (pessoa fisica). Resolvido para requestor_id se ja existir no cliente (evita solicitante fantasma); se nao encontrar, vai o nome cru (a API resolve/cria).' },
       requestor_email: { type: 'string', description: 'Email do solicitante. 1 cadastro no cliente → usa o requestor_id; nenhum → mantem o email cru; varios → pede desambiguacao.' },
-      requestor_telephone: { type: 'string', description: 'Telefone do solicitante (opcional)' },
+      requestor_telephone: { type: 'string', description: 'Telefone do solicitante (opcional; a mesa pode exigir)' },
+      requestor_ramal: { type: 'string', description: 'Ramal do solicitante (ex: "2041"). Opcional; a mesa pode exigir: se a API recusar pedindo o ramal, pergunte ao usuário e chame de novo com ele.' },
+      equipment_group_id: { type: 'number', description: 'ID do grupo de recurso (grupo de equipamentos) do ticket (ex: 15). A mesa pode exigir recurso: grupo de recurso OU equipamento satisfaz a exigência. Grupos em list_equipment_groups.' },
+      equipment_id: { type: 'number', description: 'ID do equipamento (recurso) vinculado ao ticket (ex: 321). A mesa pode exigir recurso: equipamento OU grupo de recurso satisfaz a exigência. Equipamentos em list_equipments.' },
       responsible_id: { type: 'number', description: 'ID do responsável (opcional)' },
       responsible_name: { type: 'string', description: 'Nome do responsável para busca automática (alternativa ao responsible_id)' },
       followers: { type: 'string', description: 'Emails dos seguidores separados por vírgula (opcional)' },
@@ -87,6 +92,9 @@ async function execute(args, { api }) {
     requestor_name,
     requestor_email,
     requestor_telephone,
+    requestor_ramal,
+    equipment_id,
+    equipment_group_id,
     responsible_id,
     responsible_name,
     followers,
@@ -98,6 +106,17 @@ async function execute(args, { api }) {
     return toolErrorResponse('Erro ao criar ticket', new ValidationError('title e description são obrigatórios', {
       hint: 'Informe title (resumo curto) e description (texto do ticket, aceita Markdown).'
     }));
+  }
+
+  // Recurso: inteiro positivo ou nada. Valor invalido nao pode sumir em silencio (o ticket sairia sem o recurso pedido).
+  for (const [field, value] of [['equipment_id', equipment_id], ['equipment_group_id', equipment_group_id]]) {
+    if (value == null || value === '') continue;
+    const n = Number(value);
+    if (!Number.isInteger(n) || n <= 0) {
+      return toolErrorResponse('Erro ao criar ticket', new ValidationError(`${field} inválido: deve ser um número inteiro positivo (recebido: ${String(value).slice(0, 40)}).`, {
+        hint: field === 'equipment_id' ? 'Pegue o ID em list_equipments.' : 'Pegue o ID em list_equipment_groups.'
+      }));
+    }
   }
 
   const parsedParentTicketNumber = parent_ticket_number == null ? undefined : Number.parseInt(parent_ticket_number, 10);
@@ -281,6 +300,9 @@ async function execute(args, { api }) {
       requestor_name: finalRequestorName,
       requestor_email: finalRequestorEmail,
       requestor_telephone: finalRequestorTelephone,
+      requestor_ramal,
+      equipment_id: equipment_id == null || equipment_id === '' ? undefined : Number(equipment_id),
+      equipment_group_id: equipment_group_id == null || equipment_group_id === '' ? undefined : Number(equipment_group_id),
       responsible_id: finalResponsibleId ? parseInt(finalResponsibleId) : undefined,
       followers,
       parent_ticket_number: parsedParentTicketNumber,

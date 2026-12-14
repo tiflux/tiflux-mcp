@@ -13,7 +13,8 @@
  * + 2 de upload/delete arquivos (spec 2026-06-16-ticket-files-upload-delete-base64)
  * + 1 de comparação agregada (spec 2026-07-07-tickets-comparison-aggregation)
  * + 2 de valorização — valores extras / custos internos (spec 2026-10-16-valores-extras-custos-internos)
- * + 1 de agrupamento — merge_ticket (spec 2026-10-16-agrupar-tickets-merge).
+ * + 1 de agrupamento — merge_ticket (spec 2026-10-16-agrupar-tickets-merge)
+ * + 1 de leitura em lote — get_tickets_conversations (spec 2026-12-14-conversas-em-lote-contagem-por-catalogo-ramal-recurso-ticket).
  * Registry swap ocorre em src/registry/index.js.
  */
 
@@ -38,6 +39,7 @@ const slices = [
   require('./getTicketShifts'),
   require('./getTicketChecklists'),
   require('./listTicketAnswers'),
+  require('./getTicketsConversations'),
   require('./getTicketAnswer'),
   require('./getTicketHistories'),
   require('./reopenTicket'),

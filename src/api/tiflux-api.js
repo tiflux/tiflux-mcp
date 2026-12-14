@@ -377,6 +377,9 @@ class TiFluxAPI {
       requestor_name: 'requestor_name',
       requestor_email: 'requestor_email',
       requestor_telephone: 'requestor_telephone',
+      requestor_ramal: 'requestor_ramal',
+      equipment_id: 'equipment_id',
+      equipment_group_id: 'equipment_group_id',
       responsible_id: 'responsible_id',
       followers: 'followers',
       parent_ticket_number: 'ticket_reference_number'

@@ -195,7 +195,7 @@ const API_ERROR_HINTS = [
   },
   {
     pattern: /Resource group can not be blank/i,
-    hint: 'A mesa exige equipamento na abertura e o create_ticket não envia equipamento: abra o ticket pela interface do TiFlux ou em outra mesa (equipamentos do cliente em list_equipments).'
+    hint: 'A mesa exige grupo de recurso ou equipamento na abertura: pergunte ao usuário e chame create_ticket de novo com equipment_group_id (grupos em list_equipment_groups) ou equipment_id (equipamentos do cliente em list_equipments).'
   }
 ];
 

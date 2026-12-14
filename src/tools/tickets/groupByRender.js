@@ -39,19 +39,34 @@ const GROUP_BY_LABELS = {
   status: 'status',
   'day,responsible': 'dia × responsável',
   'week,responsible': 'semana × responsável',
-  'month,responsible': 'mês × responsável'
+  'month,responsible': 'mês × responsável',
+  catalog: 'catálogo',
+  catalog_area: 'área de catálogo',
+  catalog_item: 'item de catálogo'
 };
 
-// Strings exatas aceitas pela API (validacao estrita: "week, responsible" da 422).
+// Valores aceitos no enum do schema. Strings exatas (validacao estrita da API: "week,
+// responsible" da 422); os marcados `clientSide` em DIMENSIONS nao vao a API — o MCP conta
+// por conta propria (catalogGroupBy.js).
 const GROUP_BY_VALUES = Object.keys(GROUP_BY_LABELS);
 
-// Dimensoes: campo do ID no bucket, cabecalho da coluna e se o grupo e por mesa.
+// Dimensoes: campo do ID no bucket (null = sem coluna de ID), cabecalho da coluna, se o
+// grupo e por mesa e se a contagem e feita pelo MCP (`clientSide`: o group_by nao vai a API).
+// Catalogo e area nao tem ID na API (so nome); o item traz o services_catalogs_item_id.
 const DIMENSIONS = {
   responsible: { idKey: 'responsible_id', column: 'Responsável', perDesk: false },
   stage: { idKey: 'stage_id', column: 'Estágio', perDesk: true },
   client: { idKey: 'client_id', column: 'Cliente', perDesk: false },
-  status: { idKey: 'status_id', column: 'Status', perDesk: true }
+  status: { idKey: 'status_id', column: 'Status', perDesk: true },
+  catalog: { idKey: null, column: 'Catálogo', perDesk: false, clientSide: true },
+  catalog_area: { idKey: null, column: 'Catálogo › Área', perDesk: false, clientSide: true },
+  catalog_item: { idKey: 'services_catalogs_item_id', column: 'Catálogo › Área › Item', perDesk: false, clientSide: true }
 };
+
+/** O group_by e contado pelo MCP (nao vai a API)? */
+function isClientSideGroupBy(groupBy) {
+  return Boolean(DIMENSIONS[groupBy]?.clientSide);
+}
 
 const PERIOD_RESPONSIBLE_RE = /^(day|week|month),responsible$/;
 const TEMPORAL_UNITS = new Set(['day', 'week', 'month']);
@@ -187,7 +202,7 @@ function dimensionRows(buckets, groupBy) {
   const { idKey, perDesk } = DIMENSIONS[groupBy];
   const rows = buckets.map(b => ({
     name: nameOrNull(b.period),
-    id: b[idKey] ?? null,
+    id: idKey ? (b[idKey] ?? null) : null,
     desk: perDesk ? nameOrNull(b.desk) : null,
     count: Number(b.count) || 0
   }));
@@ -207,9 +222,15 @@ function dimensionCompactPart(row, perDesk, emptyLabel) {
   return `${inlineName(row.name ?? emptyLabel)}${desk}${id}:${row.count}`;
 }
 
-function dimensionRichPart(row, perDesk, emptyLabel) {
+function dimensionRichPart(row, perDesk, emptyLabel, withId = true) {
   const desk = perDesk ? ` ${escapeCell(row.desk ?? '—')} |` : '';
-  return `| ${escapeCell(row.name ?? emptyLabel)} |${desk} ${row.id ?? '—'} | ${row.count} |`;
+  const id = withId ? ` ${row.id ?? '—'} |` : '';
+  return `| ${escapeCell(row.name ?? emptyLabel)} |${desk}${id} ${row.count} |`;
+}
+
+function dimensionRichHeader(column, perDesk, withId) {
+  const cols = [column, perDesk ? 'Mesa' : null, withId ? 'ID' : null, 'Quantidade'].filter(Boolean);
+  return `| ${cols.join(' | ')} |\n|${'---|'.repeat(cols.length)}\n`;
 }
 
 /**
@@ -218,7 +239,8 @@ function dimensionRichPart(row, perDesk, emptyLabel) {
  * @returns {string}
  */
 function renderDimension({ buckets, groupBy, unitLabel, agg, filtersBlock, assumption, v, verbosityExplicit }) {
-  const { column, perDesk } = DIMENSIONS[groupBy];
+  const { column, perDesk, idKey } = DIMENSIONS[groupBy];
+  const withId = Boolean(idKey);
   const emptyLabel = `(sem ${unitLabel})`;
   const rows = dimensionRows(buckets, groupBy);
   const counts = rows.map(r => r.count);
@@ -235,12 +257,10 @@ function renderDimension({ buckets, groupBy, unitLabel, agg, filtersBlock, assum
         noun: 'grupos'
       };
     }
-    const header = perDesk
-      ? `| ${column} | Mesa | ID | Quantidade |\n|---|---|---|---|\n`
-      : `| ${column} | ID | Quantidade |\n|---|---|---|\n`;
+    const header = dimensionRichHeader(column, perDesk, withId);
     return {
       head: `${richHead({ unitLabel, dtSuffix: '', agg, filtersBlock, assumption })}${header}`,
-      parts: rows.map(r => dimensionRichPart(r, perDesk, emptyLabel)),
+      parts: rows.map(r => dimensionRichPart(r, perDesk, emptyLabel, withId)),
       sep: '\n',
       cutSep: '\n\n',
       tail: richTail(mode),
@@ -405,6 +425,7 @@ module.exports = {
   groupByLabel,
   groupByKind,
   hasDateAxis,
+  isClientSideGroupBy,
   renderDimension,
   renderPeriodResponsible
 };
