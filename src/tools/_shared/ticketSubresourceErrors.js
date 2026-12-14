@@ -12,11 +12,11 @@
  * `response.data` que `TiFluxAPI` nunca popula em erro.
  */
 
-const { errorResponse, extractApiErrorCode, extractApiErrorDetail } = require('./errors');
+const { errorResponse, extractApiErrorCode, extractApiErrorDetail, ticketsLicenseErrorResponse } = require('./errors');
 
 /** Usuario sem permissao para a operacao. */
 const ERROR_CODE_NO_PERMISSION = 40301;
-/** Plano sem licenca ativa do modulo de Tickets. */
+/** Usuario sem a licenca Tickets (checada por usuario, nao por plano). */
 const ERROR_CODE_NO_TICKETS_LICENSE = 40304;
 
 /** Mensagem da API v2 para ticket inexistente (`detail.error` do 404 40401). */
@@ -112,10 +112,7 @@ function ticketSubresourceErrorResponse(
   }
 
   if (status === 403 && errorCode === ERROR_CODE_NO_TICKETS_LICENSE) {
-    return errorResponse(
-      `**🔒 Sem licença de Tickets**\n\n` +
-      `*Seu plano TiFlux não possui licença ativa para o módulo de Tickets.*`
-    );
+    return ticketsLicenseErrorResponse('**🔒 Sem licença de Tickets**');
   }
 
   if (status === 404) {

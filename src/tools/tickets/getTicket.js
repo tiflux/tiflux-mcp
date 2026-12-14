@@ -9,7 +9,7 @@
  */
 
 const { textResponse } = require('../_shared/response');
-const { errorResponse, toolErrorResponse, apiFailureResponse, withValidationResponse } = require('../_shared/errors');
+const { errorResponse, toolErrorResponse, apiFailureResponse, withValidationResponse, isTicketsLicenseError, ticketsLicenseErrorResponse } = require('../_shared/errors');
 const { TICKET_NOT_FOUND_HINT } = require('../_shared/ticketSubresourceErrors');
 const { requireTicketNumber } = require('../_shared/validators');
 const { footer, truncate, dateTime } = require('../_shared/format');
@@ -114,7 +114,7 @@ function richDescription(ticket, now = Date.now()) {
 
 const schema = {
   name: 'get_ticket',
-  description: 'Buscar um ticket específico no TiFlux pelo número. Retorna informações completas incluindo: hierarquia (ticket pai e tickets filhos/desdobramentos), solicitante (quem abriu o ticket), resumo de checklists (com aviso se bloqueiam o fechamento), status (ID e nome), prioridade (ID e nome), mesa (ID e nome), estágio (ID, nome e emoji indicator), catálogo de serviços (item ID/nome, área e catálogo), responsável (ID, nome e email), cliente (ID, nome e status), seguidores, horas trabalhadas, SLA (status detalhado, incluindo "Fechado em" com data/hora de fechamento em horário de Brasília e "Resolvido no prazo" quando o ticket está fechado; em ticket aberto, "SLA de atendimento"/"SLA de resolução" mostram o estado atual — no prazo ou estourado), equipamento vinculado, feedback/avaliação, URLs (interna e externa) campos personalizados opcionais e, em tickets antigos, os \"Campos do catálogo (formato antigo)\". A descrição sai em Markdown (sem HTML), cortada em 8.000 caracteres com aviso e a URL interna; link de imagem ou anexo com validade vencida (ex.: arquivos do chat de origem) sai marcado "(link vencido em DD/MM/AAAA HH:MM)", com aviso no fim da descrição: não tente outro link, oriente abrir o ticket no TiFlux; \"Última resposta\" sai como atendente/cliente. Datas e horas (criação, atualização, expirações de SLA e fechamento) em horário de Brasília (no compact, ISO com offset -03:00). No compact, os prazos saem rotulados: "Resolução vence" e "Atendimento vence" (com no prazo/estourado), "Prazo do estágio" e "SLA pausado". "Protocolo" não existe na API: o número que o cliente chama de protocolo costuma ser o número do ticket (use aqui) ou o ID de um chat (tente get_chat); se não achar, busque com list_tickets search.',
+  description: 'Buscar um ticket específico no TiFlux pelo número. Retorna informações completas incluindo: hierarquia (ticket pai e tickets filhos/desdobramentos), solicitante e criador (Solicitante é para quem o ticket foi aberto. "Criado por" é o usuário que o registrou, com o nome quando o usuário da chave pode consultar usuários (senão sai "ID n"), e o canal vem em "via", ex.: "Criado por: Ana (via Whatsapp)"; para "quem abriu o ticket?" responda com Criado por), resumo de checklists (com aviso se bloqueiam o fechamento), status (ID e nome), prioridade (ID e nome), mesa (ID e nome), estágio (ID, nome e emoji indicator), catálogo de serviços (item ID/nome, área e catálogo), responsável (ID, nome e email), cliente (ID, nome e status), seguidores, horas trabalhadas, SLA (status detalhado, incluindo "Fechado em" com data/hora de fechamento em horário de Brasília e "Resolvido no prazo" quando o ticket está fechado; em ticket aberto, "SLA de atendimento"/"SLA de resolução" mostram o estado atual — no prazo ou estourado), equipamento vinculado, feedback/avaliação, URLs (interna e externa) campos personalizados opcionais e, em tickets antigos, os \"Campos do catálogo (formato antigo)\". A descrição sai em Markdown (sem HTML), cortada em 8.000 caracteres com aviso e a URL interna; link de imagem ou anexo com validade vencida (ex.: arquivos do chat de origem) sai marcado "(link vencido em DD/MM/AAAA HH:MM)", com aviso no fim da descrição: não tente outro link, oriente abrir o ticket no TiFlux; \"Última resposta\" sai como atendente/cliente. Datas e horas (criação, atualização, expirações de SLA e fechamento) em horário de Brasília (no compact, ISO com offset -03:00). No compact, os prazos saem rotulados: "Resolução vence" e "Atendimento vence" (com no prazo/estourado), "Prazo do estágio" e "SLA pausado". "Protocolo" não existe na API: o número que o cliente chama de protocolo costuma ser o número do ticket (use aqui) ou o ID de um chat (tente get_chat); se não achar, busque com list_tickets search.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -194,7 +194,18 @@ function slaCompactLines(sla) {
   return out;
 }
 
-function formatTicket(ticketNumber, ticket, v) {
+// "Criado por": nome resolvido via GET /users/{created_by_id} (execute); sem ele, o ID.
+// Nao depende de `created_by.name` vir da API (pedido A3 da spec 2026-12-14).
+function createdByText(ticket, createdByName, { withId }) {
+  const name = createdByName || ticket.created_by?.name;
+  let text;
+  if (name) text = withId ? `${name} (ID ${ticket.created_by_id})` : name;
+  else text = `ID ${ticket.created_by_id}`;
+  // created_by_way_of vem do RESPONSE como string ja legivel ("Tiflux Web", "Whatsapp")
+  return ticket.created_by_way_of ? `${text} (via ${ticket.created_by_way_of})` : text;
+}
+
+function formatTicket(ticketNumber, ticket, v, { createdByName } = {}) {
   const verbosity = v || 'rich';
 
   // compact: saida tersa sem flags de baixo valor, sem emojis, descricao truncada
@@ -230,6 +241,9 @@ function formatTicket(ticketNumber, ticket, v) {
       if (ticket.requestor.email) reqParts.push(ticket.requestor.email);
       requestorCompact = `\nSolicitante: ${reqParts.join(' ')}`;
     }
+    const createdByCompact = ticket.created_by_id
+      ? `\nCriado por: ${createdByText(ticket, createdByName, { withId: false })}`
+      : '';
 
     // Checklists (compact: só quando bloqueia fechamento ou há obrigatórios pendentes)
     let checklistCompact = '';
@@ -269,6 +283,7 @@ function formatTicket(ticketNumber, ticket, v) {
            `${closedCompact}` +
            `${hierarchyCompact}` +
            `${requestorCompact}` +
+           `${createdByCompact}` +
            `${checklistCompact}` +
            `${slaCompact}` +
            (desc ? `\nDescricao: ${desc}` : '') +
@@ -448,23 +463,14 @@ function formatTicket(ticketNumber, ticket, v) {
     clientInfo += `  • Ativo: ${ticket.client.status ? 'Sim' : 'Não'}\n`;
   }
 
-  let createdByInfo = '';
-  if (ticket.created_by_id) {
-    createdByInfo = `**Criado por:** `;
-    // created_by{} retorna null na amostra Fase 0 — usar created_by_id. Fallback barato
-    // para o nome caso algum tenant/tipo de ticket fora da amostra o devolva.
-    createdByInfo += ticket.created_by?.name ? `${ticket.created_by.name} (ID ${ticket.created_by_id})` : `ID ${ticket.created_by_id}`;
-    // created_by_way_of vem do RESPONSE como string ja legivel — nao como o numero
-    // 0..12 que o filtro de INPUT do list_tickets usa. Confirmado em payload real de
-    // producao (2026-08-28, GET /tickets/{n}): "Tiflux Web" (#99693), "Tiflux API"
-    // (#99689), "Whatsapp" (#99685), "Email" (#99662) — batendo com o swagger
-    // (`created_by_way_of: { type: string }`, exemplos "Tiflux Web"/"Tiflux API").
-    // Nao ha conversao numero→label aqui: ela nunca dispararia.
-    if (ticket.created_by_way_of) {
-      createdByInfo += ` (via ${ticket.created_by_way_of})`;
-    }
-    createdByInfo += `\n`;
-  }
+  // created_by{} retorna null na amostra Fase 0 — o nome vem de GET /users/{id} (execute).
+  // created_by_way_of vem do RESPONSE como string ja legivel — nao como o numero
+  // 0..12 que o filtro de INPUT do list_tickets usa. Confirmado em payload real de
+  // producao (2026-08-28, GET /tickets/{n}): "Tiflux Web" (#99693), "Tiflux API"
+  // (#99689), "Whatsapp" (#99685), "Email" (#99662) — batendo com o swagger.
+  const createdByInfo = ticket.created_by_id
+    ? `**Criado por:** ${createdByText(ticket, createdByName, { withId: true })}\n`
+    : '';
 
   let updatedByInfo = '';
   if (ticket.updated_by_id) {
@@ -620,6 +626,20 @@ function formatTicket(ticketNumber, ticket, v) {
          `${footer(verbosity)}`;
 }
 
+// Nome de quem registrou o ticket (1 chamada extra). Falha (403 de nao-admin, 404,
+// rede) cai para o ID no formatter — nunca derruba o get_ticket.
+async function resolveCreatorName(api, createdById) {
+  if (!createdById || typeof api.getUser !== 'function') return undefined;
+  try {
+    const user = await api.getUser(createdById);
+    if (user?.error) return undefined;
+    const name = typeof user?.data?.name === 'string' ? user.data.name.trim() : '';
+    return name || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function execute(args, { api, verbosity }) {
   const { show_entities, include_filled_entity } = args;
   const v = verbosity || 'rich';
@@ -634,6 +654,7 @@ async function execute(args, { api, verbosity }) {
     const response = await api.fetchTicket(ticket_number, options);
 
     if (response.error) {
+      if (isTicketsLicenseError(response)) return ticketsLicenseErrorResponse();
       if (response.status === 404) {
         return errorResponse(
           `**🔍 Ticket #${ticket_number} não encontrado**\n\n` +
@@ -648,7 +669,8 @@ async function execute(args, { api, verbosity }) {
       );
     }
 
-    return textResponse(formatTicket(ticket_number, response.data, v));
+    const createdByName = await resolveCreatorName(api, response.data?.created_by_id);
+    return textResponse(formatTicket(ticket_number, response.data, v, { createdByName }));
   } catch (error) {
     return toolErrorResponse(`Erro ao buscar ticket #${ticket_number}`, error);
   }

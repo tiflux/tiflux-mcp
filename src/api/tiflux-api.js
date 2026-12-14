@@ -23,7 +23,7 @@ const DEFAULT_TIMEOUT_MS = 15000;
  * ate ~60s retentando timeouts de 15s, dobrando a concorrencia (pico real 17 de 30 reservadas em
  * 2026-12-07) e levando a throttling. Falhas rapidas (429/5xx/rede) seguem retentando; uma tentativa
  * isolada nunca e encurtada (upload/escrita sem retry inalterados). Relatorios usam
- * HEAVY_REPORT_REQUEST (sem retry), entao so eles usam a folga ate 65s.
+ * HEAVY_REPORT_REQUEST (sem retry), entao so eles (e GET /chats/archived) usam a folga ate 65s.
  */
 const COMMON_RETRY_BUDGET_MS = 28000;
 const WRITE_UNCERTAIN_WARNING = 'A operação pode ter sido aplicada; confira o estado antes de repetir.';
@@ -2201,7 +2201,9 @@ class TiFluxAPI {
     if (filters.canceled != null) params.append('canceled', filters.canceled ? 'true' : 'false');
     appendChatDateFilters(params, filters, { includeFinished: true });
 
-    const response = await this.makeRequest(`/chats/archived?${params.toString()}`);
+    // Busca pesada no api_rails (historico inteiro de chats da org; estourava os 15s padrao em staging e
+    // producao mesmo com 1 dia e limit=5): mesma opcao dos relatorios, uma tentativa so, ate 50s.
+    const response = await this.makeRequest(`/chats/archived?${params.toString()}`, 'GET', null, {}, HEAVY_REPORT_REQUEST);
     return this._attachTotalItems(response);
   }
 

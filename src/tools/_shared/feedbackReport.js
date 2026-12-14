@@ -42,6 +42,36 @@ function validateReportPeriod(start, end) {
   return validatePeriod(start, end);
 }
 
+/**
+ * Início do período depois de hoje (dia UTC, o mesmo recorte da API): não há
+ * dado a buscar — erro de validação sem chamar a API (spec 2026-12-14, L5).
+ */
+function isFutureStart(start, now = new Date()) {
+  if (typeof start !== 'string') return false;
+  const day = start.substring(0, 10);
+  return PURE_DATE_PATTERN.test(day) && day > now.toISOString().substring(0, 10);
+}
+
+/**
+ * Notas do relatório: o critério do recorte (cfg.periodCriterion) e o aviso de
+ * zero suspeito (cfg.silentZeroWarning). A API de chats troca qualquer erro do
+ * cálculo por um resumo zerado com HTTP 200 (pedido A1): período atual com 0
+ * finalizados e anterior com avaliações quase sempre é essa falha, não queda real.
+ * Sem retry e sem chamada extra (Q8).
+ */
+function reportNotes(cfg, { start_date, end_date, mainSummary, prevEvaluated }) {
+  const notes = [];
+  if (typeof cfg.periodCriterion === 'function') notes.push(cfg.periodCriterion(start_date, end_date));
+  const finished = cfg.finishedKey ? Number(mainSummary[cfg.finishedKey]) : Number.NaN;
+  if (cfg.silentZeroWarning && finished === 0 && Number(prevEvaluated) > 0) {
+    notes.push(
+      `⚠️ Período atual zerado e período anterior com ${prevEvaluated} avaliações: provável falha silenciosa da API, ` +
+      'não conclua queda para zero. Tente de novo em alguns minutos ou com período menor.'
+    );
+  }
+  return notes;
+}
+
 // H27: chaves de métrica que a API zera por default quando não há avaliação
 // no período (sem isso, "0.0" aparenta ser uma média real de nota zero).
 const ZERO_HIDDEN_METRIC_KEYS = ['rating_average', 'answers_percentage'];
@@ -111,7 +141,8 @@ function renderCompactReport(report, cfg) {
 
   const lines = [
     `Avaliações de ${cfg.entityLabel.toLowerCase()} (${start_date} a ${end_date}): média ${ratingAvg} | avaliados ${evaluated} vs ${prevEvaluated} → Δ ${deltaStr}`,
-    metricsLine
+    metricsLine,
+    ...report.notes
   ];
 
   if (include_list) {
@@ -129,6 +160,7 @@ function renderRichReport(report, cfg) {
   let out = `**📊 Relatório de avaliações de atendimento — ${label}**\n\n`;
   out += `**Período principal:** ${start_date} a ${end_date}\n`;
   out += `**Período de comparação:** ${compareStart} a ${compareEnd}\n\n`;
+  if (report.notes.length > 0) out += `${report.notes.join('\n\n')}\n\n`;
 
   out += `| Métrica | Período atual | Período anterior | Δ |\n`;
   out += `|---------|--------------|-----------------|---|\n`;
@@ -226,6 +258,8 @@ function metricRow(metric, curr, prev) {
  *   @param {string} [cfg.finishedKey] - métrica de "finalizados" do summary (ex: 'chats_finished' | 'tickets_finished'),
  *     exibida na 2ª linha do modo `compact` quando presente. Opcional — sem ela, a linha de métricas
  *     do `compact` simplesmente omite o dado de finalizados.
+ *   @param {(start:string, end:string)=>string} [cfg.periodCriterion] - linha "Recorte: ..." exibida nos 2 modos
+ *   @param {boolean} [cfg.silentZeroWarning] - avisa quando o atual vem com 0 finalizados e o anterior tem avaliações
  *   @param {Array<{key:string,label:string}>} cfg.metrics - métricas do summary para a tabela (modo `rich`)
  *   @param {(list:Array, o:{effectiveLimit:number,effectiveOffset:number,evaluatedTotal:number,maxChars:number,title?:string,truncatedTitle?:function})=>string} cfg.renderList - render da tabela de itens (modo `rich`).
  *     `title` (com a contagem) abre o cabecalho do render; `truncatedTitle(shown)` o substitui quando o teto corta (ver `withTitle`).
@@ -267,6 +301,14 @@ async function runFeedbackReport(args, ctx, cfg) {
       return errorResponse(
         `**❌ Período principal inválido**\n\n${mainValidation.message}\n\n` +
         `*Forneça datas no formato YYYY-MM-DD com end_date posterior a start_date.*`
+      );
+    }
+
+    if (isFutureStart(start_date)) {
+      return errorResponse(
+        `**❌ Período principal no futuro**\n\n` +
+        `start_date (${start_date}) é depois de hoje: ainda não há ${labelLower} finalizados nesse período.\n\n` +
+        `*Use um período que comece hoje ou antes.*`
       );
     }
 
@@ -394,7 +436,8 @@ async function runFeedbackReport(args, ctx, cfg) {
       args: { start_date, end_date, include_list, offset, limit },
       compareStart, compareEnd, mainData,
       mainSummary: mainSummaryView, compareSummary: compareSummaryView,
-      evaluated, prevEvaluated, autoCompactNotice
+      evaluated, prevEvaluated, autoCompactNotice,
+      notes: reportNotes(cfg, { start_date, end_date, mainSummary, prevEvaluated })
     };
     return textResponse(v === 'compact' ? renderCompactReport(report, cfg) : renderRichReport(report, cfg));
 

@@ -11,7 +11,7 @@
  * so o esqueleto, byte a byte igual ao que cada slice montava antes.
  */
 
-const { errorResponse, extractApiErrorCode, extractApiErrorDetail, formatApiErrorDetail } = require('./errors');
+const { errorResponse, extractApiErrorCode, extractApiErrorDetail, formatApiErrorDetail, ticketsLicenseErrorResponse } = require('./errors');
 const { currencyBRL, appendWithinBudget } = require('./format');
 const { formatFileSize, escapeCell } = require('./markdown');
 const { requireIntField, ValidationError, REQUIRED_FIELD_HINTS } = require('./validators');
@@ -20,13 +20,9 @@ const { requireIntField, ValidationError, REQUIRED_FIELD_HINTS } = require('./va
 const CONTRACTS_PERMISSION_HINT =
   '*Verifique se o usuário possui a permissão "Visualizar contratos" e se a organização tem Licença Tickets.*';
 
-/** 403/40304 — organizacao sem Licenca Tickets (mesmo texto em todas as tools de contrato). */
+/** 403/40304 — usuario sem a licenca Tickets (mesmo texto em todas as tools de contrato). */
 function contractsLicenseErrorResponse() {
-  return errorResponse(
-    '**❌ Sem licença para visualizar contratos**\n\n' +
-    'Sua organização não possui licença ativa para o módulo de tickets (erro 40304).\n\n' +
-    '*Entre em contato com o suporte TiFlux para verificar o licenciamento.*'
-  );
+  return ticketsLicenseErrorResponse('**❌ Sem licença para visualizar contratos**', 'a consulta de contratos');
 }
 
 function apiErrorBody(title, codeText, response, hint) {

@@ -339,7 +339,51 @@ function apiRejectionTail(response, reason) {
   return prefix + `*${reason}*`;
 }
 
+/** error_code da API v2 para usuario sem a licenca Tickets (403). */
+const TICKETS_LICENSE_ERROR_CODE = 40304;
+
+/**
+ * Texto unico do 40304 (spec 2026-12-14, Q9). A API checa a licenca POR USUARIO
+ * (`require_tickets_license!`), nao por organizacao: dizer "sua organizacao nao
+ * tem licenca" levava o modelo a concluir falta de modulo ou de dado.
+ */
+function ticketsLicenseMessage(resource = 'a consulta de tickets') {
+  const what = resource.charAt(0).toUpperCase() + resource.slice(1);
+  return 'Seu usuário não tem a licença Tickets. ' + what + ' não está disponível para ESTE usuário; ' +
+    'não é falta de dado nem de módulo da organização. Peça ao administrador para habilitar a licença Tickets no seu usuário.';
+}
+
+/** Texto padrao (recurso = consulta de tickets). */
+const TICKETS_LICENSE_MESSAGE = ticketsLicenseMessage();
+
+/**
+ * A resposta de erro da API e o 403 40304 (usuario sem a licenca Tickets)?
+ * @param {{error?: string, status?: number|string, errorCode?: number, data?: object}} response
+ * @returns {boolean}
+ */
+function isTicketsLicenseError(response) {
+  return extractApiErrorCode(response) === TICKETS_LICENSE_ERROR_CODE;
+}
+
+/**
+ * Resposta MCP do 40304, igual em todas as tools. Mantem as linhas `**Código:**` e
+ * `**Mensagem:**` (contrato com o Prisma: `Código:` no orquestrador, `Mensagem:` no
+ * action_error).
+ * @param {string} [title] - titulo contextual em Markdown (padrao generico)
+ * @param {string} [resource] - o que ficou indisponivel, com artigo
+ *   (ex.: 'a consulta de contratos'); padrao 'a consulta de tickets'
+ * @returns {{content: Array, isError: true}}
+ */
+function ticketsLicenseErrorResponse(title = '**🔒 Sem a licença Tickets no seu usuário**', resource) {
+  return errorResponse(
+    `${title}\n\n` +
+    `**Código:** 403 (erro ${TICKETS_LICENSE_ERROR_CODE})\n` +
+    `**Mensagem:** ${ticketsLicenseMessage(resource)}`
+  );
+}
+
 module.exports = {
+  TICKETS_LICENSE_ERROR_CODE, TICKETS_LICENSE_MESSAGE, ticketsLicenseMessage, isTicketsLicenseError, ticketsLicenseErrorResponse,
   errorResponse, apiErrorResponse, internalErrorResponse, toolErrorResponse, withValidationResponse, apiFailureResponse,
   validationFailure,
   API_ERROR_HINTS, apiErrorHint,

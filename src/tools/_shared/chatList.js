@@ -160,15 +160,19 @@ function chatItemBody(chat, verbosity) {
  * @param {number|string} [opts.limit]
  * @param {string} [opts.verbosity]
  * @param {number} [opts.total] - total do header x-total-items (quando houver)
+ * @param {(chats: object[]) => string} [opts.pageSummary] - linha extra sob o cabecalho ('' omite)
  * @returns {string}
  */
-function formatChatList(chats, { title, formatItem, offset, limit, verbosity, total }) {
+function formatChatList(chats, { title, formatItem, offset, limit, verbosity, total, pageSummary }) {
   const v = verbosity || 'rich';
   const currentOffset = Number.parseInt(offset) || 1;
   const currentLimit = Number.parseInt(limit) || 20;
 
-  const head = `**${title}** (${pageCountLabel(chats.length, total)})\n\n`;
-  const truncatedHead = (shown) => `**${title}** (${cutCountLabel(shown, total, chats.length, 'encontrados')})\n\n`;
+  // Linha opcional logo abaixo do cabecalho (ex.: nao assumidos da pagina no arquivado).
+  const summary = typeof pageSummary === 'function' ? pageSummary(chats) : '';
+  const summaryText = summary ? `${summary}\n\n` : '';
+  const head = `**${title}** (${pageCountLabel(chats.length, total)})\n\n${summaryText}`;
+  const truncatedHead = (shown) => `**${title}** (${cutCountLabel(shown, total, chats.length, 'encontrados')})\n\n${summaryText}`;
   const parts = chats.map((chat, index) => formatItem(chat, index, v) + '\n');
 
   const paginationInfo = pagination({ offset: currentOffset, limit: currentLimit, count: chats.length, total, unit: 'chats' }, v);
@@ -221,12 +225,13 @@ function onlineWaitingChatItem(chat, index, verbosity) {
  * @param {string} cfg.emptyTitle
  * @param {string} cfg.emptyHint
  * @param {(response: object) => (object|undefined)} [cfg.onApiError]
+ * @param {(chats: object[]) => string} [cfg.pageSummary] - linha extra sob o cabecalho (ver formatChatList)
  * @returns {{ name: string, schema: object, execute: Function, format: Function }}
  */
 function defineChatListSlice({
   name, description, extraProperties = {}, trailingProperties = {},
   title, formatItem, apiMethod, buildFilters = commonChatListFilters,
-  noun, emptyTitle, emptyHint, onApiError
+  noun, emptyTitle, emptyHint, onApiError, pageSummary
 }) {
   const schema = {
     name,
@@ -244,7 +249,7 @@ function defineChatListSlice({
   };
 
   function format(chats, offset, limit, verbosity, total) {
-    return formatChatList(chats, { title, formatItem, offset, limit, verbosity, total });
+    return formatChatList(chats, { title, formatItem, offset, limit, verbosity, total, pageSummary });
   }
 
   async function execute(args, { api, verbosity }) {

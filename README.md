@@ -381,7 +381,8 @@ Retrieve a specific ticket by ID with comprehensive information including hierar
 **Returns:**
 Comprehensive ticket information including:
 - **Hierarchy**: parent ticket (`#N — title`) and child tickets (count + `#N — title` list) — shown only when a link exists
-- **Requestor**: who opened the ticket (name, email, phone, extension) — distinct from the responsible (assignee)
+- **Requestor**: the person the ticket was opened **for** (name, email, phone, extension) — distinct from the responsible (assignee) and from who registered it (`Criado por`)
+- **Created by** (`Criado por`, both modes): the user who **registered** the ticket, by name, plus the channel (`via`). The name appears when the key's user can look up users: it comes from `GET /users/{created_by_id}` (one extra call), which the API only answers for users with the manage-users role (or for the user themself); otherwise (403, 404, network) the ID is shown (`ID n`) and `get_ticket` still answers normally. For "who opened ticket #N?" answer with `Criado por`, not `Solicitante`. `rich`: `**Criado por:** Ana (ID 12) (via WhatsApp)`; `compact`: `Criado por: Ana (via WhatsApp)` right after `Solicitante:`
 - **Checklists summary**: total, pending, required pending, with explicit ⚠️ warning when `blocks_close` is true or required checklists are missing (lists them by name)
 - Status (ID, name, open/close/canceled default flags)
 - Priority (ID, name, SLA window `start_time → end_time`, order)
@@ -390,7 +391,7 @@ Comprehensive ticket information including:
 - Service Catalog (item ID, item name, area, catalog)
 - Responsible (ID, name, email, type, technical group)
 - Client (ID, name, social reason, CPF/CNPJ `social_revenue` when set, active status)
-- Audit (created by ID, origin, created/updated dates — shown in Brasília time in `rich`)
+- Audit (created by — name and ID —, origin, created/updated dates — shown in Brasília time in `rich`)
 - SLA (status, expirations — shown in Brasília time in `rich` —, **closing date/time** (`Fechado em`, from `sla_info.solved_in_time`, only when the ticket is closed or canceled — cleared again on reopen), **resolved-in-time flag** (`Resolvido no prazo: Sim/Não`, from `sla_info.attend_sla_solution`, only on closed tickets). On open tickets the API computes `attend_sla` / `attend_sla_solution` live (`now < expiration`: `true` while within the deadline, flips to `false` once it breaches, even without any ticket activity), so they are shown as the current SLA state: `SLA de atendimento` / `SLA de resolução: no prazo | estourado`. `desactivate_sla_reason` when set)
 - Equipment linked to the ticket (when `equipment.id` is not null)
 - Feedback/rating (when available) — rating and comment from the client's evaluation
@@ -403,6 +404,7 @@ Comprehensive ticket information including:
 **Verbosity (`compact` mode):**
 - Hierarchy: single line `Pai: #N | Filhos: #A, #B` (numbers only, no titles)
 - Requestor: `Solicitante: <name> <email>`
+- Created by: `Criado por: <name> (via <channel>)` (`ID n` when the key's user cannot look up users or the lookup fails)
 - Checklists: shown only when `blocks_close` or `required_pending > 0`
 - `Criado:` (created date/time) in Brasília time with explicit offset (e.g. `2026-10-28T15:31-03:00`)
 - When the ticket is closed/canceled, an extra line `Fechado: <date -03:00> · no prazo: sim|não · resolução: <closed_ticket_total_spent_solving>` — a missing sub-field (e.g. no `attend_sla_solution`) is simply omitted, never breaks the line
@@ -630,12 +632,20 @@ List tickets with filtering options. Catalog and priority are automatically show
 - `sla_expiring_before` (string, optional): Filters OPEN (and non-stopped) tickets whose RESOLUTION SLA (`solve_expiration`) is due before the given ISO 8601 datetime, including already overdue. Use for "SLA at risk" (e.g., pass end-of-today). Combine with `group_by=desk` for "desks with SLA at risk".
 - `start_datetime` (string, optional): Start date/time filter in ISO 8601 format (e.g., "2024-05-15T00:00:00Z"). Filters tickets with date >= start_datetime
 - `end_datetime` (string, optional): End date/time filter in ISO 8601 format (e.g., "2024-05-15T23:59:59Z"). Filters tickets with date <= end_datetime
-- `search` (string, optional): Word search done by the API in the title, client name, desk name, ticket number, responsible and the start of the description (measured: most matches come from the title). Counts as a strong scope **when it has 3+ characters after trimming** (e.g. `filter_by="open"` + `search="API"` is accepted); a shorter term (`"ab"`) is still sent to the API, but only together with a desk or another scope. It **complements the desk, it does not replace it** — prefer `desk_name` + `search`.
+- `search` (string, optional): Searches **whole words** in the ticket title and description, plus client name, desk name, responsible and ticket number. It does **not** search answers, internal communications or chats. Use the complete word, without abbreviating; with `search` and zero results the answer adds `A busca usa palavras inteiras do título e da descrição. Tente a palavra completa, sem abreviar.` Counts as a strong scope **when it has 3+ characters after trimming** (e.g. `filter_by="open"` + `search="API"` is accepted); a shorter term (`"ab"`) is still sent to the API, but only together with a desk or another scope. It **complements the desk, it does not replace it** — prefer `desk_name` + `search`.
 - `update_start_datetime` (string, optional): Tickets updated at or after this ISO 8601 date/time. Like `search`, counts as a strong scope on its own (e.g. `filter_by="open"` + `update_start_datetime` is accepted without a desk).
 - `update_end_datetime` (string, optional): Tickets updated at or before this ISO 8601 date/time. Also counts as a strong scope on its own.
 - `created_by_way_of` (string, optional): Filter tickets by creation origin. Accepted values: `"web"` (Tiflux Web), `"agent"` (Agente), `"chat_widget"` (Chat Widget), `"whatsapp"` (WhatsApp), `"email"` (E-mail), `"external_form"` (Formulario Externo), `"mobile"` (Mobile), `"api"` (API), `"chat"` (Chat), `"recurrent_activity"` (Atividade Recorrente), `"trigger"` (Gatilho), `"ticket_group"` (Grupo de Tickets), `"ai_agent"` (Agente de IA). Invalid values are rejected locally without calling the API.
 
-**Note:** At least one filter is required (desk, client, requestor, responsible, `stage_ids`, date range, update range, `search` with 3+ characters, SLA, catalog, priority, or `created_by_way_of`). `stage_name` alone is not a scope — it requires a desk.
+**Note:** At least one filter is required (desk, client, requestor, responsible, `stage_ids`, date range, update range, `search` with 3+ characters, SLA, catalog, priority, or `created_by_way_of`). `stage_name` alone is not a scope — it requires a desk. `created_by_way_of` is echoed in "Filtros aplicados" as `Origem (canal)`.
+
+**Channel in `compact` (v2.87.0):** every compact line ends with `| via <channel>` (the `created_by_way_of` text returned by the API, e.g. `via Whatsapp`) — always the **last** column, after `fechado`, SLA and the analytic suffixes, so the first columns keep their positions.
+
+**Tickets license (403 `40304`):** the API checks the Tickets license **per user**. `list_tickets` and `get_ticket` (and every tool that handles `40304`: appointments, contracts, desks, client health, ticket sub-resources) answer with the same text, keeping the `Código:` and `Mensagem:` lines:
+```
+**Código:** 403 (erro 40304)
+**Mensagem:** Seu usuário não tem a licença Tickets. A consulta de tickets não está disponível para ESTE usuário; não é falta de dado nem de módulo da organização. Peça ao administrador para habilitar a licença Tickets no seu usuário.
+```
 
 **Guard-rails for `date_type="solved_in_time"`:**
 - If `filter_by` is **not** provided, the MCP assumes `filter_by="closed"` and announces it in the response (e.g., "Status: Fechados — assumido; use 'all' para incluir cancelados"). Use `filter_by="all"` to include cancelled tickets too.
@@ -654,7 +664,7 @@ List tickets with filtering options. Catalog and priority are automatically show
 | "tickets assigned to João" | `responsible_name="João"` |
 | "this semester vs last" | `get_tickets_comparison` |
 | "which tickets' SLA is due today in desk X?" | `desk_name` + `sla_expiring_before=<end of today>` + `limit=200` — each line already shows the deadline or `pausado` (1 call) |
-| "open tickets in desk X about API" | `desk_name` + `filter_by="open"` + `search="API"` |
+| "open tickets in desk X about API" | `desk_name` + `filter_by="open"` + `search="API"` (whole word in title or description; answers are not searched) |
 | "tickets updated since Monday in desk X" | `desk_name` + `update_start_datetime` |
 | "how many closed late in 2025 in desk X?" | `desk_name` + `date_type="solved_in_time"` + `filter_by="closed"` + 2025 + `limit=200`; count the `solução fora do prazo` items (`group_by` has no SLA) |
 | "open tickets without a client answer for 5 days in desk X" | `desk_name` + `filter_by="open"` + `update_end_datetime=<today − 5 days>`; keep `última resposta: atendente` (approximate) |
@@ -2730,6 +2740,8 @@ Paginated list of all open chats in the organization. Each item includes origin 
 ### list_archived_chats
 Listar chats arquivados (finalizados ou cancelados) com filtros opcionais de data de criação e finalização. Exibe avaliação do atendimento e status de cancelamento.
 
+**Chats without attendance (v2.87.0):** an archived chat that nobody assumed (`assumed_at` null) shows `Assumido em: não assumido`, and the header gains `Nesta página: X de Y sem atendimento (não assumidos)`. For "who was left without attendance yesterday?": filter by `finished_at_start`/`finished_at_end` and read the not-assumed items. The count is per page: when `Total` is larger than the limit, page through and add up. (`get_chat`, `list_inbox_chats` and `list_in_attendance_chats` keep omitting the line when `assumed_at` is null.)
+
 **Period criterion (v2.81.0):** `created_at_*` counts chats **opened** in the period; `finished_at_*` counts chats **finished** in the period — the totals differ (e.g. cancelled chats in 2026 on staging: 5,644 by creation × 6,516 by finishing). The description asks the agent to say which one it used and to cite the header total (`20 de 5644`) instead of paging.
 
 **Parameters:**
@@ -2748,7 +2760,7 @@ Listar chats arquivados (finalizados ou cancelados) com filtros opcionais de dat
 - `finished_at_end` (string, optional): Filter chats finished on or before this datetime. Same pure-date normalization as `created_at_end`. Must be >= `finished_at_start`. Only applicable to archived chats
 
 **Returns:**
-Paginated list of archived chats. Each item includes origin (displayed as `_type`, e.g. `whatsapp`, `chat`), canceled/assessment status, client, contact/requestor (`Solicitante:`/`Contato:`, see list_inbox_chats), department, `Última msg do cliente em:` timestamp, creation date, `Assumido em:` timestamp (Brazil time in `rich`), and — when the chat has a linked ticket — `Ticket: #<number> — <title>` (title normalized to a single line and truncated at 150 chars; the whole line is omitted when no ticket is linked). Shows `Total:` when the API returns the total item count.
+Paginated list of archived chats. Each item includes origin (displayed as `_type`, e.g. `whatsapp`, `chat`), canceled/assessment status, client, contact/requestor (`Solicitante:`/`Contato:`, see list_inbox_chats), department, `Última msg do cliente em:` timestamp, creation date, `Assumido em:` timestamp (Brazil time in `rich`; **`Assumido em: não assumido`** when nobody assumed the chat — only in this tool, in both modes), and — when the chat has a linked ticket — `Ticket: #<number> — <title>` (title normalized to a single line and truncated at 150 chars; the whole line is omitted when no ticket is linked). Shows `Total:` when the API returns the total item count.
 
 **Example:**
 ```json
@@ -2939,6 +2951,10 @@ Relatório de avaliações de atendimento (CSAT) de chats com comparação autom
 **Single-day report:** `start_date == end_date` is accepted (e.g. "how was chat satisfaction yesterday?"). The default comparison period in that case is the previous day.
 
 **Dates are whole UTC days** — time and timezone are ignored by the API.
+
+**Cut criterion (v2.87.0):** the report counts the chats **finished** between `start_date` and `end_date` (UTC day), not by the evaluation date. Both modes show it in a line: `Recorte: chats finalizados entre 2026-11-01 e 2026-11-30 (dia UTC), não pela data da avaliação.` A `start_date` after today is refused with a validation error, without calling the API.
+
+**Suspicious zero (v2.87.0):** the API turns any error in the summary calculation into an all-zero summary with HTTP 200. When the current period comes with `chats_finished = 0` and the previous one has evaluations, the answer adds `⚠️ Período atual zerado e período anterior com N avaliações: provável falha silenciosa da API, não conclua queda para zero. Tente de novo em alguns minutos ou com período menor.` No retry and no extra call (still 2 calls). `get_tickets_feedback_report` does not need it: its API does not hide errors.
 
 **No evaluations in a period:** when a period has zero evaluated chats, the average rating and response rate show as `—` (not `0.0`) — no evaluation happened, it's not a real zero.
 
@@ -3207,7 +3223,7 @@ Search and manage the organization's knowledge base articles. Without the "Geren
 **API limitations (v2):** There is no endpoint for uploading images or attachments; images must be embedded by URL (Markdown `![alt](url)`). To edit an existing article, use `update_knowledge`. To archive an article (soft-delete: content and versions are kept, but it can only be restored in the TiFlux app), use `delete_knowledge`. There is no versions endpoint — the API only exposes `created_at`/`updated_at`; sending `description` via `update_knowledge` creates a new version, but past versions cannot be listed, compared, or restored via MCP. Folders can be created via `create_knowledge_folder` and edited via `update_knowledge_folder`, but cannot be deleted via MCP (`DELETE /knowledge-folders/{id}` exists in the API but is intentionally out of scope: it is a **hard delete** — the folder is removed for good, articles that were only in it are archived, and it is unlinked from any AI Agents that used it as a knowledge source; only the organization's default folder is protected).
 
 ### list_knowledges
-List knowledge base articles with optional search and folder filters. Returns a Markdown table with ID, title, visibility, folders, tags, and last updated date.
+List knowledge base **articles** with optional search and folder filters. Returns a Markdown table with ID, title, visibility, folders (name and ID), tags, and last updated date and time. Folder and article are different things: to find the **folder** to publish in, use `list_knowledge_folders`.
 
 **Permissions:** Without "Gerenciar base de conhecimento" — only public articles and those from the user's attendant group. With the permission — all articles.
 
@@ -3219,7 +3235,7 @@ List knowledge base articles with optional search and folder filters. Returns a 
 - `limit` (number, optional): Results per page (default: 20, max: 200).
 - `offset` (number, optional): Page number (default: 1).
 
-**Returns:** Markdown table with columns `ID | Titulo | Privado | Pastas | Tags | Atualizado` (**fixed in v2.50.1:** `Atualizado` now shows the Brasília-time date — previously used the host process's timezone).
+**Returns:** Markdown table with columns `ID | Titulo | Privado | Pastas | Tags | Atualizado`. `Pastas` shows each folder as `Name (#id)` (one extra call to `GET /knowledge-folders` with `limit: 200` per request; if it fails, only the IDs are shown). `Atualizado` shows date and time in Brasília time (`2026-06-01T09:00-03:00`). The table respects the ~40k-character response budget: a page that does not fit is cut with a continuation line.
 
 **Example:**
 ```json
@@ -3234,7 +3250,7 @@ List knowledge base articles with optional search and folder filters. Returns a 
 ```
 | ID | Titulo | Privado | Pastas | Tags | Atualizado |
 |---|---|---|---|---|---|
-| 101 | Como configurar VPN | Sim | 1, 2 | VPN, acesso remoto | 01/06/2026 |
+| 101 | Como configurar VPN | Sim | Rede e VPN (#1), Seguranca (#2) | VPN, acesso remoto | 2026-06-01T09:00-03:00 |
 ```
 
 *A descricao e exibida truncada em ate 300 caracteres pela API (preview parcial).*
@@ -3242,12 +3258,12 @@ List knowledge base articles with optional search and folder filters. Returns a 
 ### get_knowledge
 Fetch the full detail of a knowledge base article by ID. The `description` body is returned in **Markdown** (converted from HTML by the MCP — no raw HTML noise in context).
 
-**Important:** To edit an existing article, use `update_knowledge`. To archive (soft-delete) an article, use `delete_knowledge`.
+**Important:** To edit an existing article, use `update_knowledge` passing the `expected_updated_at` value shown at the end of the response — that way another person's edit is not overwritten. To archive (soft-delete) an article, use `delete_knowledge`.
 
 **Parameters:**
 - `knowledge_id` (number, required): ID of the knowledge article (obtained from `list_knowledges`).
 
-**Returns:** Article detail with title, visibility, tags, creation/update dates (**fixed in v2.50.1:** Brasília-time dates — previously used the host process's timezone), and the full body in Markdown.
+**Returns:** Article detail with title, visibility, tags, creation date, update date **and time** (Brasília time), the full body in Markdown and, at the end, the line `Para atualizar sem sobrescrever outra edição, passe expected_updated_at=<value>.` (the raw `updated_at` from the API).
 
 **Note on links:** the HTML→Markdown conversion is not a general-purpose HTML sanitizer (final sanitization is the MCP client renderer's responsibility), but it does neutralize the one vector that survives conversion: links and images with an executable URI scheme (`javascript:`, `vbscript:`, and `data:` for links) lose the URL and keep only the visible text/alt. Regular `http(s)` links and inline `data:image/...` images are preserved.
 
@@ -3264,13 +3280,15 @@ Fetch the full detail of a knowledge base article by ID. The `description` body 
 **Visibilidade:** Privado
 **Tags:** VPN, acesso remoto
 **Criado em:** 10/01/2026
-**Atualizado em:** 01/06/2026
+**Atualizado em:** 01/06/2026, 09:00:00
 
 ---
 
 ## Introducao
 
 Este guia cobre a configuracao de VPN...
+
+Para atualizar sem sobrescrever outra edição, passe expected_updated_at=2026-06-01T12:00:00Z.
 ```
 
 ### delete_knowledge
@@ -3409,10 +3427,17 @@ Create a new knowledge base folder. Requires the "Gerenciar conhecimento" permis
 - `422`: Validation error (empty/too-long title, non-emoji icon, tag with comma, tags total over 255 chars) — the API's error detail is shown in the response.
 
 ### list_knowledge_folders
-List knowledge base folders with optional search and pagination. Returns a Markdown table with ID, title, description (truncated), icon, article count, and tags.
+List knowledge base folders with optional search and pagination. Returns a Markdown table with ID, title, description (truncated), icon, article count, and tags. Use this tool (not `list_knowledges`, which returns articles) to find the folder where an article will be published.
+
+**Folder path:** when `search` contains `>` or `/` (e.g. `"Manuais > Financeiro"`), the MCP searches by the **last level** (`Financeiro`) and matches the folder title **exactly** (ignoring case, accents and extra spaces), because the API search matches any word. Answers:
+- `Pasta encontrada: #12 "Financeiro"` — one exact match;
+- `Mais de uma pasta "Financeiro": #12, #40 — pergunte ao usuário qual.` — several folders with that title;
+- `Nenhuma pasta com o título exato "Financeiro"` — followed by the similar folders, marked as not exact.
+
+Only the last level is checked: the API does not expose the parent folder, and the answer says the parent was **not** checked. A folder whose own title has `/` or `>` (`"TI/Infra"`) also matches by the full text. The path search reads one page of 200 folders; when the API reports more, the answer says the check was partial.
 
 **Parameters:**
-- `search` (string, optional): Search by folder title (case-insensitive).
+- `search` (string, optional): Search by folder title (case-insensitive, any word). With `>` or `/`, exact title of the last level.
 - `limit` (number, optional): Results per page (default: 20, min: 1, max: 200). Values outside the range are clamped; a non-integer value (`"abc"`, `"0x10"`, `1.5`, negative) is rejected with a validation error instead of being silently coerced.
 - `offset` (number, optional): Page number, 1-based (default: 1, min: 1). Same strict validation as `limit`.
 
@@ -3421,6 +3446,10 @@ List knowledge base folders with optional search and pagination. Returns a Markd
 **Example:**
 ```json
 { "search": "rede", "limit": 10 }
+```
+
+```json
+{ "search": "Manuais > Financeiro" }
 ```
 
 **Example response:**
@@ -3432,6 +3461,18 @@ List knowledge base folders with optional search and pagination. Returns a Markd
 
 ### create_knowledge
 Create a new knowledge base article. Requires the "Gerenciar conhecimento" permission.
+
+**One call = one article.** `knowledge_folder_ids: [A, B]` creates **one** article that appears in both folders, not two copies. For a separate copy per folder, make one call per folder. The confirmation shows each folder by name: `Pastas: Financeiro (#12), RH (#34)`.
+
+**No duplicates (behavior change in v2.87.0):** the API accepts a repeated title, so before the `POST` the MCP reads each folder (`GET /knowledge-folders/{id}`, one call per folder). If an article with the **same title** (ignoring case, accents and extra spaces) already exists in one of the folders, nothing is created and the answer is:
+
+```
+Artigo já existe: #501 "Manual Boleto" na pasta "Financeiro" (#12).
+
+Para mudar o conteúdo, use update_knowledge com knowledge_id=501. Para criar outro com o mesmo título de propósito, repita com allow_duplicate=true.
+```
+
+A folder that cannot be read (404, no permission) also stops the creation, with nothing created.
 
 **Note:** The `description` field accepts **Markdown** (the MCP converts it to HTML before sending). HTML is also accepted (idempotent). Images must be embedded by URL: `![alt](https://url)` — base64 and local files are not supported by the API.
 
@@ -3446,8 +3487,9 @@ Create a new knowledge base article. Requires the "Gerenciar conhecimento" permi
 - `client_ids` (array of numbers): Client IDs with access — only relevant when `private: true`. Example: `[100, 200]`.
 - `technical_group_ids` (array of numbers): Technical group IDs with access — only relevant when `private: true`. Example: `[5, 10]`.
 - `services_catalogs_item_ids` (array of numbers): Related service catalog item IDs. Example: `[301, 302]`.
+- `allow_duplicate` (boolean, default `false`): `true` creates the article even when a same-title article exists in the folder. Use only when the user really wants another article with the same title. Not sent to the API.
 
-**Returns:** Confirmation with the created article's ID, title, visibility, folders, tags, and related IDs.
+**Returns:** Confirmation with the created article's ID, title, visibility, folders (name and ID; with more than one folder, a note says it is a single article published in all of them), tags, and related IDs.
 
 **Example:**
 ```json
@@ -3468,13 +3510,16 @@ Create a new knowledge base article. Requires the "Gerenciar conhecimento" permi
 **ID:** 201
 **Titulo:** How to configure VPN
 **Visibilidade:** Privado
-**Pastas:** 1, 2
+**Pastas:** Rede e VPN (#1), Seguranca (#2)
+*(um unico artigo, publicado nas 2 pastas — nao sao copias)*
 **Tags:** VPN, remote access
 **Grupos tecnicos vinculados:** 5
 ```
 
 ### update_knowledge
 Partially update an existing knowledge base article. Only the fields provided are sent — omitted fields remain unchanged. Requires the "Gerenciar conhecimento" permission.
+
+**No blind overwrite:** before the `PUT`, the MCP reads the article (`GET /knowledges/{id}`, one extra call). With `expected_updated_at` (the value `get_knowledge` shows) and an article whose `updated_at` changed after that (another save via API, a publication), nothing is saved and the answer is `O artigo #<id> foi alterado em <date-time> depois da sua leitura. Releia com get_knowledge e refaça a alteração sobre o texto atual.` Without the parameter, the update goes on as before and the confirmation shows `Versão anterior: atualizada em <date-time>`. The comparison is to the second and is best effort (it runs right before the `PUT`; a save in that same instant still goes through). With `expected_updated_at` and an article whose `updated_at` cannot be read, nothing is saved either. It does not detect drafts/autosave of the current version in the web editor (they do not change the article's `updated_at`).
 
 **Required fields:**
 - `knowledge_id` (number): ID of the knowledge article to update (obtained from `list_knowledges` or `get_knowledge`).
@@ -3486,10 +3531,11 @@ Partially update an existing knowledge base article. Only the fields provided ar
 - `tags` (array of strings): Replaces current tags. Tags must not contain commas.
 - `client_ids` (array of numbers): Replaces current client access list. Empty array removes all. Only applicable to private articles.
 - `technical_group_ids` (array of numbers): Replaces current technical group access list. Empty array removes all. Only applicable to private articles.
-- `knowledge_folder_ids` (array of numbers): Replaces current folder associations. **Empty array is rejected by the API** — the article must belong to at least one folder.
+- `knowledge_folder_ids` (array of numbers): **Replaces** current folder associations — send the full list (current folders + the new one). **Empty array is rejected by the API** — the article must belong to at least one folder.
+- `expected_updated_at` (string, ISO 8601): the `updated_at` you read with `get_knowledge`. If another save changed the article's `updated_at` after it, the MCP refuses without saving (draft/autosave of the current version is not detected). It must carry the time zone (`Z` or `-03:00`), as `get_knowledge` shows it; an invalid value or one without time zone is a validation error.
 - `services_catalogs_item_ids` (array of numbers): Replaces current service catalog item associations. Empty array removes all.
 
-**Returns:** Confirmation with the article ID, title, visibility, tags, and updated fields. Includes a notice when a new version was created or when `private: false` zeroed the access bindings.
+**Returns:** Confirmation with the article ID, title, visibility, tags, updated fields and `Versão anterior: atualizada em <date-time>` (the article's `updated_at` before this update). Includes a notice when a new version was created or when `private: false` zeroed the access bindings.
 
 **Contract validated against the live API (2026-09-01, test org, disposable article created and archived):** `PUT /knowledges/{id}` responds `200`; all 8 updatable field names are accepted (an unknown field returns `400`); a partial update sending only `title` preserves `description`; `knowledge_folder_ids: []`, `title: ""` and `description: ""` each return `422 can't be blank`; `private: false` alone clears `client_ids` and `technical_group_ids`; `private: false` together with non-empty bindings returns `422` (the MCP guard pre-empts this); a non-existent ID returns `404`. The 10-version retention is the only claim that could not be observed (there is no versions endpoint) and is therefore stated conditionally.
 
@@ -3511,6 +3557,7 @@ Conhecimento #4 atualizado com sucesso!
 **Visibilidade:** Privado
 **Tags:** VPN, remote access, updated
 **Campos alterados:** title, tags
+**Versão anterior:** atualizada em 01/06/2026, 09:00:00
 ```
 
 ### list_contracts
@@ -5225,7 +5272,7 @@ List the attendant groups (technical groups) linked to a permission group.
 The MCP server integrates with the following Tiflux API v2 endpoints:
 
 - `GET /tickets` - List tickets (filters incl. `search`, `update_start_datetime`/`update_end_datetime`, `sla_expiring_before`, `group_by` — by period, desk, responsible, stage, client, status and period × responsible; each item carries `sla_info` with the SLA deadlines)
-- `GET /tickets/{id}` - Retrieve ticket details
+- `GET /tickets/{id}` - Retrieve ticket details (`get_ticket` also calls `GET /users/{created_by_id}` for the `Criado por` name; falls back to the ID)
 - `POST /tickets` - Create new tickets (supports multipart with file attachments via `files_base64`; `requestor_id` body field links existing requestor)
 - `PUT /tickets/{id}` - Update existing tickets (supports `requestor_id` to change the ticket's requestor; `followers` replaces the full list; `stopped`/`stop_answer` pause or resume the SLA; `ticket_reference_number` sets the parent ticket; `client_id` is never sent — the API rejects it)
 - `PUT /tickets/{id}/entities` - Update ticket custom fields (`200`, or `207` with `error_code` 20701 and one error per rejected item — shown as a partial update)
@@ -5267,7 +5314,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `PUT /clients/{client_id}/requestors/{id}/entities` - Update a requestor's custom fields (`update_requestor_entities`).
 - `DELETE /clients/{client_id}/requestors/{id}` - Delete a requestor of a client (`delete_requestor`). Irreversible. Requires "Gerenciar clientes e grupos de recursos".
 - `POST /users` - Create a new user/agent (`create_user`). Admin-only — returns 403 for non-admin keys.
-- `GET /users/{id}` - Get user details (`get_user`). Admin-only.
+- `GET /users/{id}` - Get user details (`get_user`; also used by `get_ticket` for the `Criado por` name). Admin-only.
 - `PUT /users/{id}` - Update user fields (`update_user`, partial). Admin-only.
 - `PUT /users/profile` - Update the authenticated user's own profile: `name`, `extension` (integer), `telephone`, `country_code` (`update_my_profile`). The API also accepts `email`, but the MCP blocks e-mail changes.
 - `GET /users` - Search users (used by `search_user`, `responsible_name` auto-resolve, and as level 3 of the `search_requestor` fallback chain — the matched user's email becomes `requestor_email`). Returns 403 for non-admin users — handled automatically by the fallback below.
@@ -5332,13 +5379,13 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `POST /entity_fields/{entity_field_id}/options` - Add an option to a single_select/checkbox subfield (`create_entity_field_option`)
 - `PUT /entity_fields/{entity_field_id}/options/{id}` - Rename an option of a single_select/checkbox subfield (`update_entity_field_option`). **Note:** there is no DELETE for entity, entity_field or entity_field_option in the API v2 at any level — corrections go through these `update_*` tools or the portal; the reversible way to "undo" a group is `update_entity { active: false }`
 - `GET /knowledges` - List knowledge base articles with optional search/folder filter (`list_knowledges`). Without "Gerenciar base de conhecimento" permission: public + attendant group only; with permission: all
-- `GET /knowledges/{id}` - Fetch full detail of a knowledge article by ID (`get_knowledge`). Returns `description` converted from HTML to Markdown
+- `GET /knowledges/{id}` - Fetch full detail of a knowledge article by ID (`get_knowledge`). Returns `description` converted from HTML to Markdown. Also read by `update_knowledge` before the `PUT` (`expected_updated_at` check and "Versão anterior")
 - `POST /knowledges` - Create a new knowledge base article (`create_knowledge`). Accepts Markdown in `description` (converted to HTML before sending). Requires "Gerenciar conhecimento" permission
 - `PUT /knowledges/{id}` - Partially update an existing knowledge base article (`update_knowledge`). Only fields provided are sent. Sending `description` creates a new version. Requires "Gerenciar conhecimento" permission. **Note:** was absent from the public Swagger snapshot as of 2026-09-01 — the contract (verb, field names, partial-update and validation semantics) was confirmed empirically against the live API on 2026-09-01. The 2026-09-23 snapshot documents the endpoint, confirming the 8 accepted fields match `update_knowledge`'s contract exactly
 - `DELETE /knowledges/{id}` - Archive (soft-delete) a knowledge base article (`delete_knowledge`). Sets `archived: true` (content and versions kept) and unlinks from all folders. Irreversible via API (restorable in the TiFlux app). Requires "Gerenciar conhecimento" permission
-- `GET /knowledge-folders/{id}` - Fetch full detail of a knowledge folder by ID (`get_knowledge_folder`). Returns title, description, icon, tags, total article count, and list of visible articles
+- `GET /knowledge-folders/{id}` - Fetch full detail of a knowledge folder by ID (`get_knowledge_folder`). Returns title, description, icon, tags, total article count, and list of visible articles. Also read by `create_knowledge` (one call per folder) to refuse a same-title article and show the folder names
 - `PUT /knowledge-folders/{id}` - Partially update an existing knowledge folder: title, description, icon, tags (`update_knowledge_folder`). Only fields provided are sent. `icon: null` explicitly clears the folder's icon (distinct from omitting the field, which preserves it). Does not alter the folder's articles. Requires "Gerenciar conhecimento" permission
-- `GET /knowledge-folders` - List knowledge base folders (`list_knowledge_folders`)
+- `GET /knowledge-folders` - List knowledge base folders (`list_knowledge_folders`; a `search` with `>` or `/` matches the last level's exact title). Also called once per request by `list_knowledges` (`limit=200`) for the folder names
 - `POST /knowledge-folders` - Create a new knowledge base folder (`create_knowledge_folder`). Required: `title`. Optional: `description`, `icon`, `tags`. The new folder always starts empty (`qty_knowledges: 0`). Requires "Gerenciar conhecimento" permission
 - `GET /contracts` - List the organization's contracts (`list_contracts`). Returns 14 fields per contract plus `kind` (`"contract"` | `"contract_group"`); secondary fields (IDs, `rider_value`/`rider_tax`, durations) exposed via `include_details: true`. Header `X-Total-Items` for total count. Monetary fields require "Visualizar valores dos tickets" permission (otherwise `"--"`). Inactive records never appear, regardless of `status`.
 - `GET /contracts/{id}` - Get the detail of an individual (non-Shared) contract, including its last rider (`get_contract`). A contract that is a member of a contract group returns `404` here (member contracts are queried through `get_contract_group` instead). Monetary fields of the rider require "Visualizar valores dos tickets" permission (otherwise `"--"`). Requires "Visualizar contratos" permission + Tickets License.

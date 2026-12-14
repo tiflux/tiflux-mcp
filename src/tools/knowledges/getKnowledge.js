@@ -16,11 +16,11 @@ const { textResponse } = require('../_shared/response');
 const { apiFailureResponse, toolErrorResponse, withValidationResponse } = require('../_shared/errors');
 const { requireIntField, REQUIRED_FIELD_HINTS } = require('../_shared/validators');
 const { htmlToMarkdown } = require('../_shared/htmlToMarkdown');
-const { dateOnly } = require('../_shared/format');
+const { dateOnly, dateTime } = require('../_shared/format');
 
 const schema = {
   name: 'get_knowledge',
-  description: 'Buscar detalhe completo de um conhecimento da base de conhecimento pelo ID. O corpo (description) e retornado em Markdown (convertido de HTML). Para editar o conteudo de um artigo existente, use update_knowledge. Para arquivar, use delete_knowledge.',
+  description: 'Buscar detalhe completo de um conhecimento da base de conhecimento pelo ID. O corpo (description) e retornado em Markdown (convertido de HTML). "Atualizado em" traz data e hora. Para editar o conteudo de um artigo existente, use update_knowledge passando o expected_updated_at mostrado no fim da resposta (assim a edicao de outra pessoa nao e sobrescrita). Para arquivar, use delete_knowledge.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -39,7 +39,7 @@ function formatKnowledge(knowledge) {
     ? knowledge.tags.join(', ')
     : '—';
   const criado = dateOnly(knowledge.created_at);
-  const atualizado = dateOnly(knowledge.updated_at);
+  const atualizado = dateTime(knowledge.updated_at, 'rich');
 
   let text = `**Conhecimento: ${knowledge.title || 'N/A'}**\n\n`;
   text += `**ID:** ${knowledge.id}\n`;
@@ -54,6 +54,9 @@ function formatKnowledge(knowledge) {
   }
 
   text += '\n*Para editar este conhecimento, use update_knowledge. Para arquivar o artigo, use delete_knowledge (arquivamento irreversivel pela API).*';
+  if (knowledge.updated_at) {
+    text += `\nPara atualizar sem sobrescrever outra edição, passe expected_updated_at=${knowledge.updated_at}.`;
+  }
 
   return text;
 }

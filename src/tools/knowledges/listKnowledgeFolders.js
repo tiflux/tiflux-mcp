@@ -7,6 +7,10 @@
  * Permissao:
  * - Sem permissao especial: pastas que contem conhecimentos publicos ou do grupo do usuario.
  * - Com "Gerenciar base de conhecimento": todas as pastas.
+ *
+ * Caminho (spec 2026-12-14, L2): `search` com `>` ou `/` ("Manuais > Financeiro")
+ * busca pelo ULTIMO nivel e casa o titulo exato (sem caixa/acento/espaco extra),
+ * porque a busca da API e fuzzy por palavra e a API nao expoe a pasta-pai.
  */
 
 const { textResponse } = require('../_shared/response');
@@ -14,6 +18,10 @@ const { errorResponse, toolErrorResponse, withValidationResponse } = require('..
 const { pagination, truncate } = require('../_shared/format');
 const { paginationSchemaProperties } = require('../_shared/schemaProps');
 const { parseIntStrict } = require('../_shared/validators');
+const { escapeCell } = require('../_shared/markdown');
+const { normalizeTitle } = require('./knowledgeFolderNames');
+
+const PATH_SEPARATOR = /[>/]/;
 
 // Bounds do endpoint (Swagger GET /knowledge-folders): `offset` e NUMERO DA PAGINA
 // (default 1, minimo 1); `limit` sao itens por pagina (default 20, min 1, max 200).
@@ -25,13 +33,13 @@ const OFFSET_HINT = 'Informe offset como o número da página: inteiro a partir 
 
 const schema = {
   name: 'list_knowledge_folders',
-  description: 'Listar pastas da base de conhecimento. Suporta busca por titulo e paginacao. Sem permissao especial, retorna apenas pastas que contem conhecimentos publicos ou dos grupos de atendentes do usuario; com a permissao "Gerenciar base de conhecimento" retorna todas.',
+  description: 'Listar pastas da base de conhecimento. Pasta e artigo sao coisas diferentes: para achar a PASTA onde publicar um artigo, use esta tool (list_knowledges devolve ARTIGOS). Caminho como "Manuais > Financeiro" ou "Manuais/Financeiro" em search: o MCP procura a pasta pelo titulo EXATO do ultimo nivel ("Financeiro") e responde "Pasta encontrada: #id" ou "Mais de uma pasta" (nesse caso pergunte ao usuario qual). Suporta busca por titulo e paginacao. Sem permissao especial, retorna apenas pastas que contem conhecimentos publicos ou dos grupos de atendentes do usuario; com a permissao "Gerenciar base de conhecimento" retorna todas.',
   inputSchema: {
     type: 'object',
     properties: {
       search: {
         type: 'string',
-        description: 'Busca por titulo da pasta (case-insensitive).'
+        description: 'Busca por titulo da pasta (case-insensitive, por palavra). Com ">" ou "/" (ex.: "Manuais > Financeiro"), casa o titulo exato do ultimo nivel.'
       },
       ...paginationSchemaProperties()
     },
@@ -74,6 +82,37 @@ function formatKnowledgeFoldersList(folders, opts = {}) {
   return text;
 }
 
+/** Ultimo nivel de um caminho ("Manuais > Financeiro" → "Financeiro"); null sem separador. */
+function lastPathLevel(search) {
+  if (typeof search !== 'string' || !PATH_SEPARATOR.test(search)) return null;
+  const levels = search.split(PATH_SEPARATOR).map(part => part.trim()).filter(Boolean);
+  return levels.length > 0 ? levels[levels.length - 1] : null;
+}
+
+function exactMatchText(level, search, folders, total) {
+  // Pasta cujo titulo tem "/" ou ">" ("TI/Infra") tambem casa pelo texto inteiro.
+  const wanted = [normalizeTitle(level), normalizeTitle(search)];
+  const matches = folders.filter(f => wanted.includes(normalizeTitle(f.title)));
+  const scope = `*Conferido pelo título exato do último nível ("${escapeCell(level)}") de "${escapeCell(search)}". A pasta-pai NÃO foi conferida (a API não informa): se o caminho importa, confirme com o usuário.*`;
+  const partial = Number(total) > folders.length
+    ? `\n\n*Busca parcial: a API achou ${total} pastas para "${escapeCell(level)}" e só as ${folders.length} primeiras foram conferidas.*`
+    : '';
+  if (matches.length === 1) {
+    const f = matches[0];
+    return `Pasta encontrada: #${f.id} "${escapeCell(f.title)}"\n\n${scope}${partial}\n\n*Use knowledge_folder_ids: [${f.id}] para publicar nesta pasta.*`;
+  }
+  if (matches.length > 1) {
+    const ids = matches.map(f => '#' + f.id).join(', ');
+    return `Mais de uma pasta "${escapeCell(matches[0].title)}": ${ids} — pergunte ao usuário qual.\n\n${scope}${partial}`;
+  }
+  let text = `Nenhuma pasta com o título exato "${escapeCell(level)}".\n\n${scope}${partial}`;
+  if (folders.length > 0) {
+    text += `\n\nPastas com título parecido (nenhuma é exata; confirme com o usuário antes de usar):\n\n` +
+      formatKnowledgeFoldersList(folders, { verbosity: 'compact' });
+  }
+  return text;
+}
+
 async function execute(args, { api, verbosity }) {
   const { search, limit, offset } = args;
 
@@ -93,6 +132,14 @@ async function execute(args, { api, verbosity }) {
     filters.offset = Math.max(parseIntStrict(offset, 'offset', { hint: OFFSET_HINT }), OFFSET_MIN);
   }
 
+  const level = lastPathLevel(search);
+  if (level) {
+    // Busca pelo ultimo nivel numa pagina grande: o casamento exato e local.
+    filters.search = level;
+    filters.limit = LIMIT_MAX;
+    filters.offset = OFFSET_MIN;
+  }
+
   try {
     const response = await api.listKnowledgeFolders(filters);
 
@@ -106,6 +153,7 @@ async function execute(args, { api, verbosity }) {
     }
 
     const folders = response.data || [];
+    if (level) return textResponse(exactMatchText(level, search, folders, response.total));
     return textResponse(formatKnowledgeFoldersList(folders, {
       total: response.total,
       offset: filters.offset,

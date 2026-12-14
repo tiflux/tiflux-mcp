@@ -31,12 +31,19 @@
  *   - ID inexistente → 404.
  * Nao verificavel pela API: a retencao das "10 ultimas versoes" (nao ha endpoint
  * de versoes) — permanece afirmacao condicional ("segundo o contrato da API").
+ *
+ * Sem sobrescrever no escuro (spec 2026-12-14): antes do PUT, GET /knowledges/{id}.
+ * Com `expected_updated_at` e o `updated_at` atual mais novo → recusa sem PUT
+ * (outra edicao entrou depois da leitura). Sem o parametro, segue e mostra
+ * "Versao anterior: atualizada em ..." na confirmacao. Custo: +1 GET.
  */
 
 const { textResponse } = require('../_shared/response');
 const { errorResponse, apiFailureResponse, toolErrorResponse, withValidationResponse } = require('../_shared/errors');
 const { requireIntField, REQUIRED_FIELD_HINTS } = require('../_shared/validators');
 const { markdownToHtml } = require('../_shared/markdownToHtml');
+const { dateTime } = require('../_shared/format');
+const { ValidationError } = require('../_shared/validators');
 
 const UPDATABLE_FIELDS = [
   'title',
@@ -77,7 +84,8 @@ const schema = {
     'Apenas os campos informados sao atualizados — campos omitidos permanecem inalterados. ' +
     'Requer a permissao "Gerenciar conhecimento". ' +
     'ATENCAO: enviar o campo description cria uma nova versao do artigo (segundo o contrato da API, apenas as 10 ultimas versoes sao retidas). ' +
-    'Use get_knowledge para ver o estado atual antes de atualizar.',
+    'Para nao sobrescrever a edicao de outra pessoa: leia o artigo com get_knowledge e passe expected_updated_at com o valor que ele mostra (copie como esta, com o fuso); se outra gravacao mudou o artigo depois da sua leitura (outra atualizacao via API ou publicacao), o MCP recusa e pede para reler. A conferencia e feita logo antes de gravar (melhor esforco: uma gravacao no mesmo instante ainda passa). Rascunho/autosave da versao atual na tela NAO e detectado. ' +
+    'knowledge_folder_ids SUBSTITUI as pastas do artigo: mande a lista completa (as atuais + a nova).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -125,8 +133,14 @@ const schema = {
         type: 'array',
         items: { type: 'number' },
         description:
-          'Substitui as pastas onde o artigo esta publicado. ' +
+          'SUBSTITUI as pastas onde o artigo esta publicado: mande a lista completa (pasta omitida sai do artigo). ' +
           'Array vazio e rejeitado pela API (422) — o artigo precisa estar em ao menos uma pasta.'
+      },
+      expected_updated_at: {
+        type: 'string',
+        description:
+          'Opcional. Valor de expected_updated_at mostrado pelo get_knowledge (data/hora da ultima atualizacao que voce leu), copiado como esta: precisa ter o fuso (Z ou -03:00). ' +
+          'Se outra gravacao alterou o artigo depois disso (data de atualizacao mudou), o MCP NAO grava e pede para reler com get_knowledge. Rascunho/autosave da versao atual na tela nao muda essa data e nao e detectado.'
       },
       services_catalogs_item_ids: {
         type: 'array',
@@ -137,6 +151,47 @@ const schema = {
     required: ['knowledge_id']
   }
 };
+
+// Comparacao em segundos: o valor que o get_knowledge mostra e o da API, mas um
+// cliente pode reenviar sem os milissegundos.
+function toSeconds(value) {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
+}
+
+// Data/hora sem fuso seria lida no fuso do processo (UTC no Lambda, o da maquina
+// no SDK): a mesma chamada daria resultados diferentes nos dois modos.
+const HAS_TIMEZONE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+function parseExpectedUpdatedAt(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const seconds = HAS_TIMEZONE.test(String(value).trim()) ? toSeconds(String(value)) : null;
+  if (seconds === null) {
+    throw new ValidationError(`expected_updated_at invalido: "${value}"`, {
+      hint: 'Use o valor de expected_updated_at mostrado pelo get_knowledge copiado como esta, com o fuso (ISO 8601, ex.: 2026-12-14T10:43:07-03:00 ou 2026-12-14T13:43:07Z).'
+    });
+  }
+  return seconds;
+}
+
+function updateFailure(knowledge_id, response) {
+  const byStatus = {
+    403: {
+      title: `**Erro ao atualizar conhecimento #${knowledge_id}: sem permissao**`,
+      tail: '*A permissao "Gerenciar conhecimento" e necessaria para editar artigos.*'
+    },
+    404: {
+      title: `**Erro ao atualizar conhecimento #${knowledge_id}: nao encontrado**`,
+      tail: '*Conhecimento inexistente, arquivado, de outra organizacao ou nao visivel para o usuario.*'
+    }
+  };
+  const variant = byStatus[response.status] || {
+    title: `**Erro ao atualizar conhecimento #${knowledge_id}**`,
+    tail: '*Verifique os dados informados e suas permissoes.*'
+  };
+  return apiFailureResponse(variant.title, response, variant.tail);
+}
 
 async function execute(args, { api }) {
   const knowledge_id = requireIntField(args, 'knowledge_id', null, { hint: REQUIRED_FIELD_HINTS.knowledge_id });
@@ -179,27 +234,33 @@ async function execute(args, { api }) {
     );
   }
 
+  const expectedSec = parseExpectedUpdatedAt(args.expected_updated_at);
+
   try {
+    const current = await api.getKnowledge(knowledge_id);
+    if (current.error) return updateFailure(knowledge_id, current);
+
+    const currentUpdatedAt = current.data?.updated_at;
+    const currentSec = toSeconds(currentUpdatedAt);
+    // Quem pediu a trava nao recebe gravacao sem conferencia.
+    if (expectedSec !== null && currentSec === null) {
+      return errorResponse(
+        `**Conhecimento #${knowledge_id} nao atualizado: data de atualizacao atual ilegivel**\n\n` +
+        `Voce pediu a conferencia com expected_updated_at, mas a API nao devolveu a data de atualizacao do artigo #${knowledge_id}. ` +
+        'Nada foi gravado. Releia com get_knowledge; se o usuario aceitar gravar sem a conferencia, repita sem expected_updated_at.'
+      );
+    }
+    if (expectedSec !== null && currentSec > expectedSec) {
+      return errorResponse(
+        `**Conhecimento #${knowledge_id} nao atualizado: mudou depois da sua leitura**\n\n` +
+        `O artigo #${knowledge_id} foi alterado em ${dateTime(currentUpdatedAt, 'rich')} depois da sua leitura. ` +
+        'Releia com get_knowledge e refaça a alteração sobre o texto atual.'
+      );
+    }
+
     const response = await api.updateKnowledge(knowledge_id, body);
 
-    if (response.error) {
-      const status = response.status;
-      const byStatus = {
-        403: {
-          title: `**Erro ao atualizar conhecimento #${knowledge_id}: sem permissao**`,
-          tail: '*A permissao "Gerenciar conhecimento" e necessaria para editar artigos.*'
-        },
-        404: {
-          title: `**Erro ao atualizar conhecimento #${knowledge_id}: nao encontrado**`,
-          tail: '*Conhecimento inexistente, arquivado, de outra organizacao ou nao visivel para o usuario.*'
-        }
-      };
-      const variant = byStatus[status] || {
-        title: `**Erro ao atualizar conhecimento #${knowledge_id}**`,
-        tail: '*Verifique os dados informados e suas permissoes.*'
-      };
-      return apiFailureResponse(variant.title, response, variant.tail);
-    }
+    if (response.error) return updateFailure(knowledge_id, response);
 
     const k = response.data || {};
     const camposAlterados = Object.keys(body).join(', ');
@@ -220,6 +281,9 @@ async function execute(args, { api }) {
     text += `**Visibilidade:** ${privado}\n`;
     text += `**Tags:** ${tags}\n`;
     text += `**Campos alterados:** ${camposAlterados}\n`;
+    if (currentUpdatedAt) {
+      text += `**Versão anterior:** atualizada em ${dateTime(currentUpdatedAt, 'rich')}\n`;
+    }
 
     if (clientIds) {
       text += `**Clientes vinculados:** ${clientIds}\n`;

@@ -12,7 +12,7 @@
  * promove para `src/tools/_shared/` — regra do CLAUDE.md (>= 3 slices).
  */
 
-const { errorResponse, apiFailureResponse, extractApiErrorCode } = require('../_shared/errors');
+const { errorResponse, apiFailureResponse, extractApiErrorCode, TICKETS_LICENSE_ERROR_CODE, ticketsLicenseErrorResponse } = require('../_shared/errors');
 const { ValidationError, ISO_DATE_PATTERN, isRealDate } = require('../_shared/validators');
 const { capIds } = require('../_shared/reportMath');
 const { resolveResponsibleName } = require('../_shared/userResolver');
@@ -402,13 +402,7 @@ async function resolveAppointmentFilterIds(api, { user_ids, user_names, desk_ids
 function appointmentsApiErrorResponse(response, failureTitle) {
   const errorCode = extractApiErrorCode(response);
 
-  if (errorCode === 40304) {
-    return errorResponse(
-      '**❌ Sem licença para apontamentos**\n\n' +
-      'Sua organização não possui licença ativa para o módulo de tickets/apontamentos (erro 40304).\n\n' +
-      '*Entre em contato com o suporte TiFlux para verificar o licenciamento.*'
-    );
-  }
+  if (errorCode === TICKETS_LICENSE_ERROR_CODE) return ticketsLicenseErrorResponse('**❌ Sem licença para apontamentos**', 'o uso de apontamentos');
 
   if (response.status === 403) {
     return errorResponse(

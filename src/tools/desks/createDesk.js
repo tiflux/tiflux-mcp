@@ -18,7 +18,7 @@
  */
 
 const { textResponse } = require('../_shared/response');
-const { errorResponse, apiFailureResponse, extractApiErrorCode, formatApiErrorDetail, withValidationResponse, toolErrorResponse } = require('../_shared/errors');
+const { errorResponse, apiFailureResponse, extractApiErrorCode, formatApiErrorDetail, withValidationResponse, toolErrorResponse, TICKETS_LICENSE_ERROR_CODE, ticketsLicenseErrorResponse } = require('../_shared/errors');
 const { format: formatDesk } = require('./getDesk');
 
 const APPOINTMENT_TYPES = ['Without Appointments', 'Appointments with Valorization', 'Appointments with no Valorization'];
@@ -154,14 +154,7 @@ function buildBody(args) {
 
 function failure(response) {
   const code = extractApiErrorCode(response);
-  if (response.status === 403 && code === 40304) {
-    return errorResponse(
-      '**❌ Sem licença para criar mesa**\n\n' +
-      `**Código:** 403 (erro 40304)\n` +
-      `**Mensagem:** ${response.error}\n\n` +
-      '*Seu usuário não tem a licença Tickets. Peça ao administrador para habilitá-la.*'
-    );
-  }
+  if (response.status === 403 && code === TICKETS_LICENSE_ERROR_CODE) return ticketsLicenseErrorResponse('**❌ Sem licença para criar mesa**', 'a criação de mesas');
   if (response.status === 403) {
     return errorResponse(
       '**❌ Sem permissão para criar mesa**\n\n' +

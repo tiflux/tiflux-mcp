@@ -29,7 +29,7 @@
  */
 
 const { textResponse } = require('../_shared/response');
-const { errorResponse, toolErrorResponse } = require('../_shared/errors');
+const { errorResponse, toolErrorResponse, isTicketsLicenseError, ticketsLicenseErrorResponse } = require('../_shared/errors');
 const { resolveDeskName } = require('../_shared/deskResolver');
 const { resolveClientName } = require('../_shared/clientResolver');
 const { resolveResponsibleName } = require('../_shared/userResolver');
@@ -64,6 +64,10 @@ const LIST_TOTAL_WARN_THRESHOLD = 500;
 // load-time entre slices — um require no topo viraria dependencia circular
 // silenciosa se getTicketsComparison passasse a importar listTickets.
 const COMPARISON_TOOL_NAME = 'get_tickets_comparison';
+
+// Dica do zero com `search` (spec 2026-12-14, L7): a API casa palavras inteiras
+// (full-text) do titulo e da descricao — abreviacao ou pedaco de palavra zera.
+const SEARCH_ZERO_HINT = 'A busca usa palavras inteiras do título e da descrição. Tente a palavra completa, sem abreviar.';
 
 // Tamanho minimo (apos trim) para `search` sozinho dispensar a mesa.
 const MIN_SEARCH_SCOPE_LENGTH = 3;
@@ -225,7 +229,11 @@ function ticketCompactLine(ticket) {
   const closedSuffix = (solvedInTime !== null && solvedInTime !== undefined)
     ? ` | fechado ${dateTime(solvedInTime, 'compact')}`
     : '';
-  return `#${n} ${title} | ${client} | ${desk} | ${status} | ${stage} | ${responsible} | ${priority} | ${catalog} | criado ${created}${closedSuffix}${slaCompactSuffix(ticket)}${analyticsCompactSuffix(ticket)}\n`;
+  // Canal de criacao SEMPRE por ultimo (Q3 da spec 2026-12-14): o Assistente IA le
+  // cols[4]/cols[5] por posicao, entao coluna nova so entra no fim.
+  // "|" no valor quebraria as colunas posicionais: vira "/".
+  const viaSuffix = ticket.created_by_way_of ? ` | via ${escapeCell(String(ticket.created_by_way_of).replace(/\|/g, '/'))}` : '';
+  return `#${n} ${title} | ${client} | ${desk} | ${status} | ${stage} | ${responsible} | ${priority} | ${catalog} | criado ${created}${closedSuffix}${slaCompactSuffix(ticket)}${analyticsCompactSuffix(ticket)}${viaSuffix}\n`;
 }
 
 // Guard de volume: quando o total real (X-Total-Items) supera o limiar e a listagem
@@ -333,7 +341,8 @@ function buildFilterEntries(opts) {
     filter_by: origFilterBy,
     date_type, start_datetime, end_datetime,
     group_by, sla_expiring_before,
-    search, update_start_datetime, update_end_datetime
+    search, update_start_datetime, update_end_datetime,
+    created_by_way_of
   } = opts;
 
   const entries = [];
@@ -424,6 +433,7 @@ function buildFilterEntries(opts) {
   }
 
   if (search) entries.push({ label: 'Busca', value: `"${escapeCell(search)}"`, origin: 'informado' });
+  if (created_by_way_of) entries.push({ label: 'Origem (canal)', value: created_by_way_of, origin: 'informado' });
 
   // Status
   const statusLabelMap = { open: 'Abertos', closed: 'Fechados', canceled: 'Cancelados', all: 'Todos' };
@@ -460,7 +470,7 @@ function buildFilterEntries(opts) {
 
 const schema = {
   name: 'list_tickets',
-  description: `Lista tickets. Já traz data/hora de ABERTURA (rich: "Criado em", com hora em horário de Brasília) e, quando fechado, de FECHAMENTO ("Fechado em" no rich; sufixo "| fechado ..." no compact); em ticket aberto, o VENCIMENTO do SLA ("Resolução vence"/"| resolução vence ...", "atendimento vence ..." e "pausado"; " (estourado)" quando o prazo já passou e o SLA estourou — atendimento com prazo passado só aparece se estourou). Em ticket FECHADO traz o veredito do SLA ("solução no prazo"/"solução fora do prazo" e "1º atendimento no prazo"/"fora do prazo"; mesa sem SLA não mostra veredito). Todo ticket traz a duração ("durou Xd Yh" do aberto ao fechado; "aberto há Xd" se aberto) e, quando a API informa, quem respondeu por último ("última resposta: cliente" ou "atendente"), nos modos rich e compact. Não é preciso chamar get_ticket por ticket para essas datas nem para o SLA. A API não ordena pelo prazo: ordene você. Para CONTAR/COMPARAR/TENDÊNCIA use \`group_by\` ou \`get_tickets_comparison\` (dois períodos), sem paginar.
+  description: `Lista tickets. Já traz data/hora de ABERTURA (rich: "Criado em", com hora em horário de Brasília) e, quando fechado, de FECHAMENTO ("Fechado em" no rich; sufixo "| fechado ..." no compact); em ticket aberto, o VENCIMENTO do SLA ("Resolução vence"/"| resolução vence ...", "atendimento vence ..." e "pausado"; " (estourado)" quando o prazo já passou e o SLA estourou — atendimento com prazo passado só aparece se estourou). Em ticket FECHADO traz o veredito do SLA ("solução no prazo"/"solução fora do prazo" e "1º atendimento no prazo"/"fora do prazo"; mesa sem SLA não mostra veredito). Todo ticket traz a duração ("durou Xd Yh" do aberto ao fechado; "aberto há Xd" se aberto) e, quando a API informa, quem respondeu por último ("última resposta: cliente" ou "atendente"), nos modos rich e compact. No compact, a linha termina com "| via <canal>" (canal em que o ticket foi criado, ex.: "via Whatsapp"). Não é preciso chamar get_ticket por ticket para essas datas nem para o SLA. A API não ordena pelo prazo: ordene você. Para CONTAR/COMPARAR/TENDÊNCIA use \`group_by\` ou \`get_tickets_comparison\` (dois períodos), sem paginar.
 
 **Regras:**
 - Status sozinho (filter_by/is_closed) NÃO basta: exige MESA ou outro recorte forte (cliente, solicitante, responsável, stage_ids, período, período de atualização (update_start_datetime/update_end_datetime), sla_expiring_before, search com 3+ caracteres, catálogo, prioridade, group_by). search mais curto só vale junto com a mesa (ou outro recorte). Busca ampla sem recorte → PERGUNTE a mesa antes de chamar.
@@ -479,7 +489,7 @@ const schema = {
 - SLA a vencer hoje na mesa X → desk_name + sla_expiring_before=fim do dia + limit=200 (cada linha traz o vencimento)
 - fechados fora do prazo em 2025 na mesa X → desk_name + date_type="solved_in_time" + filter_by="closed" + período de 2025 + limit=200; conte os itens com "solução fora do prazo" (group_by não traz SLA). Se o total passar da página, pagine até o fim ou avise que a contagem é parcial
 - sem resposta do cliente há N dias na mesa X → desk_name + filter_by="open" + update_end_datetime=hoje menos N dias; fique só com os itens "última resposta: atendente" (item sem "última resposta" não tem o dado: diga quantos ficaram de fora). É aproximado: qualquer atualização do ticket muda a data de atualização
-- abertos da mesa X que falam de "API" → desk_name + filter_by="open" + search="API"
+- abertos da mesa X que falam de "API" → desk_name + filter_by="open" + search="API" (palavra inteira no título ou na descrição; não olha respostas)
 - este semestre vs anterior → get_tickets_comparison`,
   inputSchema: {
     type: 'object',
@@ -521,7 +531,7 @@ const schema = {
       },
       start_datetime: { type: 'string', description: 'Data/hora inicial do filtro no formato ISO 8601 (ex: "2024-05-15T00:00:00Z" ou "2024-05-15T00:00:00-03:00"). Filtra tickets com data >= start_datetime' },
       end_datetime: { type: 'string', description: 'Data/hora final do filtro no formato ISO 8601 (ex: "2024-05-15T23:59:59Z" ou "2024-05-15T23:59:59-03:00"). Filtra tickets com data <= end_datetime' },
-      search: { type: 'string', description: 'Busca por palavra no título, cliente, mesa, número, responsável e início da descrição. Complementa a mesa, não a substitui; só dispensa a mesa com 3+ caracteres (mais curta exige mesa ou outro recorte).' },
+      search: { type: 'string', description: 'Busca palavras INTEIRAS no título e na descrição do ticket, além de nome de cliente, mesa e responsável e do número. NÃO busca em respostas, comunicações internas nem chats. Use a palavra completa, sem abreviar. Complementa a mesa, não a substitui; só dispensa a mesa com 3+ caracteres (mais curta exige mesa ou outro recorte).' },
       update_start_datetime: { type: 'string', description: 'Atualizados a partir de (ISO 8601).' },
       update_end_datetime: { type: 'string', description: 'Atualizados até (ISO 8601).' },
       created_by_way_of: {
@@ -709,7 +719,7 @@ async function execute(args, { api, verbosity, verbosityExplicit }) {
       `• **responsible_name** / **responsible_ids** - Responsavel atribuido (ex: "Joao")\n` +
       `• **stage_ids** - Estagio por ID (stage_name exige desk_name ou desk_ids)\n` +
       `• **start_datetime** + **end_datetime** - Periodo (ex: "desta semana", "hoje")\n` +
-      `• **search** - Palavra (3+ caracteres) no título/cliente/mesa/número/responsável (complementa a mesa; mais curta, só com a mesa)\n` +
+      `• **search** - Palavra inteira (3+ caracteres) no título/descrição/cliente/mesa/número/responsável (complementa a mesa; mais curta, só com a mesa)\n` +
       `• **update_start_datetime** / **update_end_datetime** - Atualizados no periodo\n` +
       `• **sla_expiring_before** - SLA vencendo (para "SLA em risco")\n` +
       `• **catalog_query** - Catalogo de servico (requer mesa)\n` +
@@ -955,6 +965,7 @@ async function execute(args, { api, verbosity, verbosityExplicit }) {
     const response = await api.listTickets(filters);
 
     if (response.error) {
+      if (isTicketsLicenseError(response)) return ticketsLicenseErrorResponse();
       return errorResponse(
         `**❌ Erro ao listar tickets**\n\n` +
         `**Código:** ${response.status}\n` +
@@ -975,7 +986,8 @@ async function execute(args, { api, verbosity, verbosityExplicit }) {
       effectiveFilterBy, filterByAssumed, is_closed, filter_by,
       date_type, start_datetime, end_datetime,
       group_by, sla_expiring_before,
-      search, update_start_datetime, update_end_datetime
+      search, update_start_datetime, update_end_datetime,
+      created_by_way_of
     });
 
     // Modo agregado: API retorna { group_by, date_type, total, buckets } em vez de lista.
@@ -999,6 +1011,7 @@ async function execute(args, { api, verbosity, verbosityExplicit }) {
       if (priorityWarning) out += `**⚠️ Aviso:** ${priorityWarning}\n\n`;
       filterWarnings.forEach(w => { out += `**⚠️ Aviso:** ${w}\n\n`; });
       out += `*Tente ajustar os filtros para encontrar tickets.*`;
+      if (search) out += `\n\n${SEARCH_ZERO_HINT}`;
       if (diagText) out += `\n\n${diagText}`;
       return textResponse(out);
     }

@@ -8,7 +8,7 @@
  */
 
 const { textResponse } = require('../_shared/response');
-const { errorResponse, toolErrorResponse, withValidationResponse, apiFailureResponse, extractApiErrorCode, formatApiErrorDetail } = require('../_shared/errors');
+const { errorResponse, toolErrorResponse, withValidationResponse, apiFailureResponse, extractApiErrorCode, formatApiErrorDetail, TICKETS_LICENSE_ERROR_CODE, ticketsLicenseErrorResponse } = require('../_shared/errors');
 const { pagination, currencyBRL, renderWithinBudget } = require('../_shared/format');
 const { escapeCell } = require('../_shared/markdown');
 const { ValidationError, ISO_DATE_PATTERN, isRealDate } = require('../_shared/validators');
@@ -346,10 +346,7 @@ function healthApiError(response) {
     return apiFailureResponse('**❌ Sem permissão para a saúde da carteira**', response,
       '*O relatório requer a permissão "Relatórios administrativos". Peça ao administrador do TiFlux para liberá-la.*');
   }
-  if (errorCode === 40304) {
-    return apiFailureResponse('**❌ Licença Tickets necessária**', response,
-      '*O relatório de saúde da carteira requer a Licença Tickets para o seu usuário.*');
-  }
+  if (errorCode === TICKETS_LICENSE_ERROR_CODE) return ticketsLicenseErrorResponse('**❌ Licença Tickets necessária**', 'o relatório de saúde dos clientes');
   if (errorCode === 40302) {
     return apiFailureResponse('**❌ Acesso negado a algum cliente informado**', response,
       `${formatApiErrorDetail(response)}*Use em client_ids só clientes que o seu usuário enxerga (search_client), ou omita o filtro.*`);

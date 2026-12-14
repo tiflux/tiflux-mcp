@@ -41,7 +41,9 @@ const schema = {
 
 **Relatório de um dia só:** start_date == end_date é aceito (ex.: "como foi a satisfação de chats ontem?"). O período de comparação padrão nesse caso é o dia anterior.
 
-**Datas são dias inteiros em UTC** — hora e fuso são ignorados pela API.
+**Datas são dias inteiros em UTC** — hora e fuso são ignorados pela API. **Recorte:** entram os chats FINALIZADOS entre start_date e end_date (dia UTC), não pela data da avaliação; a saída repete esse critério na linha "Recorte". start_date no futuro é recusado.
+
+**CSAT zerado suspeito:** se o período atual vier com 0 chats finalizados e o anterior tiver avaliações, a saída traz um aviso ⚠️ de provável falha silenciosa da API. Nesse caso NÃO diga que as avaliações caíram para zero: repasse o aviso e sugira tentar de novo em alguns minutos ou com período menor.
 
 **Sem avaliações no período:** quando nenhum chat foi avaliado, a média e a taxa de resposta aparecem como "—" (não "0.0") — não houve avaliação, não houve nota zero.
 
@@ -131,6 +133,8 @@ async function execute(args, ctx) {
     listDataKey: 'chats_list',
     evaluatedKey: 'chats_evaluated',
     finishedKey: 'chats_finished',
+    periodCriterion: (start, end) => `Recorte: chats finalizados entre ${start} e ${end} (dia UTC), não pela data da avaliação.`,
+    silentZeroWarning: true,
     metrics: METRICS,
     renderList,
     renderListCompact

@@ -26,7 +26,7 @@
  */
 
 const { textResponse, createdRef } = require('../_shared/response');
-const { errorResponse, apiFailureResponse, toolErrorResponse, withValidationResponse, extractApiErrorCode, extractApiErrorDetail } = require('../_shared/errors');
+const { errorResponse, apiFailureResponse, toolErrorResponse, withValidationResponse, extractApiErrorCode, extractApiErrorDetail, TICKETS_LICENSE_ERROR_CODE, ticketsLicenseErrorResponse } = require('../_shared/errors');
 const { requireField, parseIntStrict, requireTicketNumber } = require('../_shared/validators');
 const { currencyBRL } = require('../_shared/format');
 const { resolveShiftName, resolveLooseServiceName, resolveContractName } = require('./valorizationResolver');
@@ -374,13 +374,7 @@ function valorizationRequiredResponse(response, ticketNumber) {
 function appointmentApiErrorResponse(response, ticketNumber) {
   const errorCode = extractApiErrorCode(response);
 
-  if (errorCode === 40304) {
-    return errorResponse(
-      `**❌ Sem licença para apontamentos**\n\n` +
-      `Sua organização não possui licença ativa para o módulo de tickets/apontamentos (erro 40304).\n\n` +
-      `*Entre em contato com o suporte TiFlux para verificar o licenciamento.*`
-    );
-  }
+  if (errorCode === TICKETS_LICENSE_ERROR_CODE) return ticketsLicenseErrorResponse('**❌ Sem licença para apontamentos**', 'o uso de apontamentos');
 
   const notAllowedError = contractAppointmentNotAllowedResponse(response, ticketNumber);
   if (notAllowedError) return notAllowedError;
