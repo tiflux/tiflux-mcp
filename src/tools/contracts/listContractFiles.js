@@ -10,7 +10,8 @@
 const { textResponse } = require('../_shared/response');
 const { withValidationResponse } = require('../_shared/errors');
 const { listVerbosity, renderUnpagedList } = require('../_shared/format');
-const { formatFileSize, escapeCell } = require('../_shared/markdown');
+const { escapeCell } = require('../_shared/markdown');
+const { fileMeta, cleanUrl } = require('../_shared/fileMeta');
 const { requirePositiveIdField } = require('../_shared/contractShared');
 const { runContractRequest } = require('../_shared/contractWriteErrors');
 const { listTail } = require('./riderFormat');
@@ -28,17 +29,6 @@ const schema = {
     required: ['contract_id']
   }
 };
-
-function fileMeta(f) {
-  const type = f.content_type ? escapeCell(f.content_type) : '—';
-  const size = typeof f.size === 'number' ? formatFileSize(f.size) : '—';
-  return { type, size };
-}
-
-/** URL assinada sem quebras de linha (nao passa por escapeCell: `|` corromperia o link). */
-function cleanUrl(url) {
-  return url ? String(url).replace(/[\r\n]+/g, '') : '';
-}
 
 function formatFileItem(f, verbosity) {
   const { type, size } = fileMeta(f);

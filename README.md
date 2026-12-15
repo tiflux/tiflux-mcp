@@ -146,17 +146,19 @@ Qualquer cliente MCP funciona com o servidor hospedado:
 
 - **Tickets**: criar, consultar, atualizar, fechar, cancelar, reabrir e listar tickets com filtros avançados — incluindo transferência de mesa, histórico de estágios e SLA; cumprimento de SLA (percentual de SLA de solução e de atendimento cumprido nos tickets fechados) do recorte, por responsável e por mesa, e total de solicitantes únicos, numa consulta (`list_tickets` com `group_by` `sla`, `responsible,sla`, `desk,sla` e `requestor`); relatório de avaliações de atendimento (CSAT) com comparação de período (`get_tickets_feedback_report`); valores extras cobrados do cliente, com faturado × a faturar (`list_ticket_extra_values`), custos internos da operação (`list_ticket_internal_costs`) e deslocamentos e caronas lançados no ticket, com os totais avulsos × contrato (`list_ticket_shift_entries`), somente leitura; agrupar um ticket em outro, com o agrupado cancelado (`merge_ticket`, irreversível)
 - **Comunicações internas e respostas**: criar, listar, editar e excluir comunicações internas e respostas de tickets, com anexos (até 10 arquivos de 25MB cada); registrar resposta em nome do cliente (`create_client_answer`, só Administrador)
-- **Apontamentos de horas**: criar e listar apontamentos de trabalho em tickets; listagem global por período com filtros server-side (`list_appointments_global`); relatório agregado de apoio N2 por técnico e mesa com totalizadores (`list_appointments_report`); pré-apontamentos (cronômetros em andamento) via `list_pre_appointments`. O detalhe de valorização mostra o aditivo do contrato (número, versão e modalidade).
+- **Apontamentos de horas**: criar e listar apontamentos de trabalho em tickets; listagem global por período com filtros server-side (`list_appointments_global`); relatório agregado de apoio N2 por técnico e mesa com totalizadores (`list_appointments_report`); pré-apontamentos (cronômetros em andamento) via `list_pre_appointments`; iniciar e pausar o cronômetro de apontamento do ticket, como o botão "Play apontamento" (`control_pre_appointment`, vale para o usuário autenticado). O detalhe de valorização mostra o aditivo do contrato (número, versão e modalidade).
 - **Chats (WhatsApp)**: listar caixa de entrada/meus/em atendimento/arquivados, ler o conteúdo/mensagens de um chat (`list_chat_messages`, incluindo a transcrição já existente dos áudios e, com `include_image_transcription`, a descrição das imagens já descritas pelo Agente de IA ou pela triagem — sem gerar texto novo nem consumir créditos; exige acesso aos recursos de IA do TiFlux), transferir e vincular chats, enviar mensagens, finalizar e cancelar atendimentos (`cancel_chat` — sem ticket nem item de catálogo); relatório de avaliações de atendimento (CSAT) com comparação de período (`get_chats_feedback_report`)
-- **Clientes**: CRUD completo — dados cadastrais, mesas e grupos técnicos vinculados, usuários do portal e permissões de e-mail; saúde da carteira com faixa por cliente (vermelho, amarelo, verde) e o motivo de cada faixa (`get_clients_health_report`)
+- **Clientes**: CRUD completo — dados cadastrais, mesas e grupos técnicos vinculados, usuários do portal e permissões de e-mail; saúde da carteira com faixa por cliente (vermelho, amarelo, verde) e o motivo de cada faixa (`get_clients_health_report`); arquivos anexados ao cadastro do cliente, lista e detalhe com link temporário (`list_client_files`, `get_client_file`; só leitura)
 - **Usuários/Agentes** (admin): criar, consultar e atualizar agentes/atendentes — incluindo licenças, grupo técnico por nome e ativar/inativar (requer chave de administrador); atualizar o próprio perfil — nome, ramal e telefone (`update_my_profile`; troca de e-mail bloqueada no MCP)
 - **Solicitantes**: buscar, criar, atualizar, excluir (`delete_requestor`) e gerenciar solicitantes, com resolução automática de nome/e-mail ao abrir tickets
 - **Mesas e catálogo**: explorar mesas, estágios, prioridades e itens de catálogo sem sair do chat; criar mesas de serviço (`create_desk` — a API não exclui mesas)
-- **Campos personalizados**: descobrir entidades, campos e opções para preencher campos customizados corretamente; criar e editar a estrutura (grupos, subcampos e opções) diretamente via IA — sem exclusão na API v2, correções via `update_*` ou pelo portal
+- **Campos personalizados**: descobrir entidades, campos e opções para preencher campos customizados corretamente; detalhe de um subcampo com as opções (`get_entity_field`); criar e editar a estrutura (grupos, subcampos e opções) diretamente via IA — sem exclusão na API v2, correções via `update_*` ou pelo portal
 - **Base de conhecimento**: listar e criar artigos, com busca por título/tags e filtro por pasta
 - **Contratos**: listar contratos da organização com filtros por cliente, tipo e status, distinguindo contratos de grupos de contrato (modalidade Compartilhado, linhas "· grupo"); detalhe de um grupo de contrato com seus contratos-membro via `get_contract_group`; consumo e saldo por ciclo de apuração de um contrato individual (`get_contract_usage`); histórico de aditivos de contrato ou grupo, com valor e início de cada aditivo anterior, inclusive os excluídos (`get_contract_history`); quadro de reajuste — contratos e grupos cujo aditivo vigente encerra até um mês, com os valores-base (`list_contract_readjustments`); lembretes de consumo múltiplos (um alerta por linha) em `get_contract`/`get_contract_group`. `get_contract` e `get_contract_group` também trazem avisos de vencimento/reajuste, deslocamentos ativos, anexos (link temporário) e se o contrato permite apontar. Edição de contratos Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto e Por atendimento — cadastro (Permitir apontar, renovação, nome, observações), faturamento (automático — com Asaas ativo, exige cadastro completo do cliente: endereço, CPF/CNPJ, e-mail financeiro e integração Asaas —, dias antes, em lote) e o aditivo vigente (dia de vencimento, descrição, valores) (`update_contract`, só ID de contrato — grupo de contrato não é editável), com prévia sem gravar do impacto nas parcelas (`preview_contract_billing`). **Contratos Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto e Por atendimento (Compartilhado, só pelo portal):** criar (`create_contract`, com cobrança antecipada ou postecipada, máximo de equipamentos e valor do equipamento adicional em Livre, franquia de atendimentos e valor do atendimento excedente em Por atendimento, crédito mensal, valor adicional mensal e valor da hora interna/externa/remota em Crédito, e itens — nome, quantidade, valor unitário — em SaaS/Produto), edição completa logo após criar (`update_contract_full`), cancelar e desfazer o cancelamento (`cancel_contract`, `delete_contract_rider`), excluir (`delete_contract`), aditivos — listar, detalhar, baixar o PDF, gerar, editar o último e excluir o mais recente informando qual (`list_contract_riders`, `get_contract_rider`, `get_contract_rider_pdf`, `create_contract_rider`, `update_contract_rider`, `delete_contract_rider`), avisos de vencimento/reajuste e deslocamentos (`create`/`update`/`delete_contract_notification`, `create`/`update`/`delete_contract_shift`), arquivos — listar, consultar e excluir (`list_contract_files`, `get_contract_file`, `delete_contract_file`) e reajuste em lote (`readjust_contracts`, com os itens do aditivo em SaaS/Produto); criar, listar e editar lembretes de consumo de contrato e de grupo de contrato (`list_consumption_reminders`, `create_consumption_reminder`, `update_consumption_reminder`).
 - **Recursos (Equipamentos)**: listar, criar e atualizar equipamentos/ativos de clientes; inventário de hardware resumido na listagem (CPU, RAM com slots ocupados/total, discos, antivírus, Windows Update, com alertas ⚠️) via `include_technical_info`; exibir detalhes completos de hardware e inventário de um recurso individual (processador, memória com velocidade, slots livres e cada pente — capacidade, velocidade, fabricante, part number —, discos, rede, SO, fabricante, campos personalizados) via `get_equipment`; consultar softwares instalados (inventário via agente); explorar grupos e tipos de recursos para montar fluxos de inventário de TI via IA
 - **Pré-Tickets**: listar e criar pré-tickets (solicitações em estágio pré-triagem, ainda não convertidas em tickets), com suporte a anexos (até 10 arquivos de 25MB cada)
+- **Integrações**: listar as integrações da conta (WhatsApp Cloud, Gupshup, Z-API, Conta Azul, Asaas, Jira, GitHub, OpenAI, centrais telefônicas) com ID, tipo, status e dados de configuração não sensíveis — chaves, tokens, senhas e credenciais nunca aparecem, e URLs saem sem usuário/senha e sem query string — para descobrir o `integration_id` antes de `send_message` (`list_integrations`)
+- **Atividades agendadas**: listar os tickets que o TiFlux abre sozinho numa periodicidade, com a próxima execução, mesa, clientes, prioridade, responsável e item de catálogo (`list_recurrent_activities`; só leitura)
 - **Templates de Mensagem**: listar templates HSM aprovados para WhatsApp via Gupshup (`list_gupshup_templates`) e WhatsApp Cloud/Meta (`list_whatsapp_cloud_templates`), para alimentar o fluxo de `send_message` com `template_id`
 - **Faturamentos**: consultar o histórico de faturamentos da organização com filtros por período de emissão, vencimento, cliente (por ID ou nome), NFe, ticket, contrato ou grupo e situação, com a coluna dos contratos cobrados em cada fatura (`get_billings_history`); listar as parcelas (ciclos) de contratos e grupos e quais já foram cobradas (`list_billing_cycles`); e ver as parcelas de contrato ainda não faturadas, com o valor calculado (`list_pending_billings`, que não é o total a faturar da organização: avulsos, extras e deslocamentos ficam de fora); as três exigem permissão "Faturar serviços avulsos e contratos" e licença Tickets
 - **Catálogo de serviços (CRUD)**: criar, listar, atualizar e remover catálogos, áreas e itens de catálogo nos três níveis da hierarquia (catálogo → área → item); remoção em cascata com contagem pre-flight informativa (não é gate: não há confirmação nem dry-run); resolução automática de nome em todos os níveis (`services_catalog_name`, `area_name`); requer role `service_catalogs_manage`
@@ -1344,6 +1346,21 @@ List the addresses registered for a client.
 - `client_id` (number, required): Client ID
 - `offset` (number, optional): Page number (default: 1)
 - `limit` (number, optional): Results per page (default: 20, max: 200)
+
+### list_client_files
+List the files attached to a client's record: ID, name, type, size and a temporary download link (omitted in `compact` mode — use `get_client_file`). Read-only: uploading or deleting client files or the logo is not supported by the MCP.
+
+**Parameters:**
+- `client_id` (number, required): Client ID (`search_client`)
+- `offset` (number, optional): Page number (default: 1)
+- `limit` (number, optional): Results per page (default: 20, max: 200; above that it fails locally)
+
+### get_client_file
+Get one file attached to a client's record: name, type, size and temporary download link.
+
+**Parameters:**
+- `client_id` (number, required): Client ID
+- `id` (number, required): File ID (`list_client_files`)
 
 ### get_client_address
 Get details of a specific address of a client.
@@ -2728,6 +2745,22 @@ When no pre-appointments exist for the ticket, a friendly message is returned (n
 | 3 | 2026-07-07 | 14:35 | em andamento | Velda Windler |
 ```
 
+### control_pre_appointment
+Start (`play`) or pause (`stop`) the ticket's time-tracking stopwatch — the "Play apontamento" button of the ticket. It applies **only to the authenticated user** (owner of the API key / OAuth login): it cannot start another technician's stopwatch. To see the accumulated time use `list_pre_appointments`; to post the final appointment use `create_appointment`.
+
+**Parameters:**
+- `ticket_number` (string, required): Ticket number (accepts `#123`)
+- `action` (string, required): `play` (start) or `stop` (pause)
+
+**Errors:** `play` with a stopwatch already open on the ticket → `422` ("There is already an opened pre appointment…"), the tool says to use `stop`; `stop` without an open stopwatch → `404` ("Not found an opened pre appointment…", shown in the `Mensagem:` line), the tool says to use `play`; unknown ticket → `404`. The ticket must be open, out of the Pending stage, with the SLA running, in a desk that allows appointments; otherwise the API answers `422` ("Cannot add pre_appointments in closed tickets" / "with pending stage" / "with ticket SLA stopped" / "in tickets without appointments" — the last one means the **desk** does not allow appointments) and the tool explains what to do (reopen, change the stage, resume the SLA with `update_ticket stopped: false`). Any other `action` is rejected locally.
+
+**Example:**
+```json
+{ "ticket_number": "258", "action": "play" }
+```
+
+**Returns:** pre-appointment ID, date, start time, end time (`em andamento` while running), duration (after `stop`) and user.
+
 ## Chats
 
 ### get_chat
@@ -2956,13 +2989,13 @@ Atualizar um chat existente: transferir o atendente (`user_id`), transferir o de
 **Returns:** Markdown confirmation — `Atualização do chat #<id> enfileirada` — with the list of requested changes. **The API processes the update asynchronously (queued job)**; the response does not include an `Atualizado em:` timestamp (the `updated_at` field in this response is the processing clock, not a persisted completion time).
 
 ### send_message
-Enviar uma mensagem por WhatsApp, **criando o chat no envio**. Use mensagem livre (`message`) **ou** modelo HSM / modelo de chat (`template_id`), nunca os dois juntos.
+Enviar uma mensagem por WhatsApp. **Se já existe um chat aberto com o número na mesma integração, a mensagem vai para esse chat** (não abre outro); sem chat aberto, o envio cria o chat. Use mensagem livre (`message`) **ou** modelo HSM / modelo de chat (`template_id`), nunca os dois juntos.
 
 > **`message` é texto plano (NÃO Markdown/HTML).** O WhatsApp usa marcação própria (asterisco para negrito, underscore para itálico); HTML apareceria literal. Por isso, diferentemente de `description`/`answer` de ticket, o conteúdo **não é convertido** para HTML.
 
 **Parameters:**
 - `number` (number, required): Destination phone number. Validated as Brazilian by default; for another country also pass `country_code`.
-- `integration_id` (number, required): WhatsApp integration ID. Accepted types: `gupshup`, `whatsapp_cloud`.
+- `integration_id` (number, required): WhatsApp integration ID. Accepted types: `gupshup`, `whatsapp_cloud`. Discover it with `list_integrations`.
 - `message` (string, optional): Free-text message (plain text). Use `message` OR `template_id`.
 - `template_id` (number, optional): HSM / chat template ID. Use `parameters`/`header_parameters` for variables.
 - `country_code` (string, optional): ISO 3166-1 alpha-2 country code (e.g. `US`). Default `BR`.
@@ -2973,6 +3006,7 @@ Enviar uma mensagem por WhatsApp, **criando o chat no envio**. Use mensagem livr
 - `parameters` (string[], optional): Values for the HSM body variables (`template_id`).
 - `header_parameters` (string[], optional): Values for the HSM header variables — `whatsapp_cloud` only.
 - `archive` (boolean, optional): Default `false`. `true` = create and send straight to the finished/archived box.
+- `chat_flux_id` (number, optional): ID of a chatbot **step** where the chat stays after the send — **without an attendant**; the chatbot handles the client's next reply. Use only when the user gives the step number: no tool (nor the API, nor the chatbot screen) lists the steps, and the ID **changes on every publication** of the chatbot. The step must be published and wait for the client's reply (otherwise the API answers `422` and the MCP explains that the ID may be outdated). **Does not combine with `archive: true`** (rejected locally, before the API). If a chat with the number is already open on the same integration, that chat leaves its attendant and goes back to the chatbot. Without `chat_flux_id`, the request body is the same as before.
 
 **Note:** Besides `number` + `integration_id`, at least one of `message` / `template_id` is required (validated locally). `ticket_number` without `client_id` is also rejected locally, before calling the API. Success status from the API: **201**, returned as a **queued job** (`status: 'enqueued'`, `job_id`) — not a guarantee of delivery. Confirm actual delivery with `list_chat_messages`.
 
@@ -2995,7 +3029,7 @@ Enviar uma mensagem por WhatsApp, **criando o chat no envio**. Use mensagem livr
 }
 ```
 
-**Returns:** Markdown confirmation — `**📨 Envio enfileirado**` (never "enviada com sucesso") — with the send details (type, number, integration, links) and the `job_id` when returned by the API.
+**Returns:** Markdown confirmation — `**📨 Envio enfileirado**` (never "enviada com sucesso") — with the send details (type, number, integration, links), the line `• Etapa do chatbot: ID N (sem atendente; ...)` when `chat_flux_id` is sent, and the `job_id` when returned by the API.
 
 ### archive_chat
 Finalizar (encerrar) um chat. A API responde **202 (Accepted)** — o encerramento é processado de forma assíncrona (job enfileirado); o tool trata 202 como sucesso.
@@ -4520,6 +4554,39 @@ Create a new pre-ticket in TiFlux. Pre-tickets represent incoming service reques
 
 ---
 
+### list_integrations
+List the account's integrations (WhatsApp Cloud, Gupshup, Z-API, Conta Azul, Asaas, Jira, GitHub, OpenAI, phone centrals): ID, type, active flag and the remaining non-sensitive settings (app name, phone, app_id and, when present, the integrated account's username, e-mail or CNPJ). Keys, tokens, passwords and credentials never appear: besides what the API already strips, the MCP hides any field whose name contains `key`, `token`, `secret`, `password`, `pass`, `auth`, `credential` or `signature` (case-insensitive). URL values (e.g. `url`, `url_call`, `url_callback`) are shown without userinfo (`user:pass@`), query string or fragment. Nested settings (objects/arrays) and empty values are not shown; long values are cut at 120 characters. Integrations without `app_name` (e.g. Conta Azul) are labelled by `name`. Use it to discover the `integration_id` and number of a WhatsApp/Gupshup integration before `send_message`, `list_whatsapp_cloud_templates` or `list_gupshup_templates`.
+
+**Parameters:**
+- `active` (boolean, optional): `true` only active, `false` only inactive
+- `type` (string, optional): `asaas`, `call_center_pabxflex`, `call_center_vipsolutions`, `contaazul`, `github`, `gupshup`, `jira`, `openai`, `whatsapp_cloud` or `zapi` (sent as `_type`; the only values the API accepts — other types such as `widget`, `slack` or `jira_hub` are listed when no filter is given but cannot be filtered)
+- `offset` (number, optional): Page number (default: 1)
+- `limit` (number, optional): Results per page (default: 20, max: 200; above that it fails locally)
+
+**Example output:**
+```
+- **#1 gupshup · Augustine** · ativa · phonenumber: 5511999998888 · app_id: miocjphbgikm
+- **#12 contaazul · CA** · ativa
+```
+
+### list_recurrent_activities
+List the scheduled activities (tickets that TiFlux opens automatically on a periodicity), from the next run to the farthest (an inactive activity may show a next run in the past and opens no ticket). To know when a recurring ticket will be opened or which routines a client has, use this; for tickets already opened, use `list_tickets`. Read-only: the API cannot create, edit or run a scheduled activity. Requires the Tickets license and the permission to manage desks or schedule tickets.
+
+**Parameters:**
+- `active` (boolean, optional): `true` only active, `false` only inactive (anything else fails locally)
+- `desk_id` (number, optional): Desk ID (`list_desks`)
+- `client_id` (number, optional): Client ID (`search_client`)
+- `search` (string, optional): Partial match on the activity name **or** the client name
+- `offset` (number, optional): Page number (default: 1)
+- `limit` (number, optional): Results per page (default: 20, max: 200)
+
+**Returns:** one line per activity with the periodicity in Portuguese (`Apenas uma vez`, `Todo dia`, `Todo dia (sem fim de semana)`, `Toda semana`, `A cada duas semanas`, `Todo mês`, `A cada dois meses`, `A cada três meses`, `A cada quatro meses`, `A cada seis meses`, `Uma vez por ano`, as on the TiFlux screen; unknown values are shown as received), the next run in Brasília time, active flag, desk, clients (up to 10 + "+K"), priority, responsible and catalog item. `compact` shows ID, name, periodicity, next run, active, desk and number of clients.
+
+**Example output:**
+```
+- **#2 Backup semanal** · Toda semana · próxima 16/12/2026 09:00 · ativa · mesa Suporte (#46) · clientes Cliente A (#199), Cliente B (#200) · prioridade Alta · responsável Randi Daniel · item Manutenção preventiva (#11)
+```
+
 ### list_gupshup_templates
 List HSM templates from the Gupshup WhatsApp integration available in the organization. Returns the name, approval status, category, content (with variables like `{{1}}`), description, and integration ID of each template. Use to discover the approved template IDs and names that feed `send_message` (origin: `gupshup`).
 
@@ -4711,6 +4778,18 @@ List options of a custom subfield (entity_field) of type `single_select` or `che
 | 12 | Software | Nao |
 | 13 | Rede | Nao |
 | 14 | (nenhuma) | Sim |
+```
+
+### get_entity_field
+Detail of one subfield (entity_field) of a custom field: name, type, required flag, position on the form (1st = first subfield; the API's `index` starts at 0) and — for `single_select`/`checkbox` — the options with their IDs (first 200; beyond that, use `list_entity_field_options`). Complements `list_entity_fields`.
+
+**Parameters:**
+- `entity_id` (number, required): Custom field (entity) ID (`list_entities`)
+- `id` (number, required): Subfield ID (`list_entity_fields`)
+
+**Example:**
+```json
+{ "entity_id": 5, "id": 81 }
 ```
 
 ### Writing custom fields (create/update)
@@ -5474,6 +5553,8 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /clients/{client_id}/addresses/{id}` - Get a specific address of a client (`get_client_address`)
 - `PUT /clients/{client_id}/addresses/{id}` - Update an address of a client (`update_client_address`)
 - `DELETE /clients/{client_id}/addresses/{id}` - Remove an address from a client (`delete_client_address`)
+- `GET /clients/{client_id}/files` - List files attached to a client, with X-Total-Items (`list_client_files`)
+- `GET /clients/{client_id}/files/{id}` - Get a client file with temporary download link (`get_client_file`)
 - `GET /clients/{client_id}/contacts` - List contacts of a client (`list_client_contacts`)
 - `POST /clients/{client_id}/contacts` - Create a contact for a client (`create_client_contact`)
 - `GET /clients/{client_id}/contacts/{id}` - Get a specific contact of a client (`get_client_contact`)
@@ -5531,6 +5612,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /appointments` - List global appointments across all tickets with server-side filters (user_ids, desk_ids, client_ids, contract_ids, contract_group_ids, start_date, end_date, include_valorization); returns X-Total-Items header. Response includes `external_user_name`, `valorization.shift_owner_ticket`, and `contract` at the item top level (view :global). Used by `list_appointments_global` and `list_appointments_report`.
 - `GET /tickets/{ticket_number}/appointments` - List ticket appointments with filters; returns X-Total-Items header. Response includes `external_user_name` and `valorization.shift_owner_ticket`. Used by `list_appointments`.
 - `GET /tickets/{ticket_number}/pre-appointments` - List open (in-progress) time records for a ticket; returns X-Total-Items header. Requires "Criar e editar apontamentos" permission and Tickets license. Used by `list_pre_appointments`.
+- `POST /tickets/{ticket_number}/pre-appointments?_action=play|stop` - Start or pause the authenticated user's stopwatch on a ticket (`control_pre_appointment`)
 - `GET /chats/{id}` - Retrieve chat details. `origin` is an object `{ integration_id, _type, fields }`; displayed as `_type`. `assumed_at` synthesized for legacy chats (may differ from listing). `department.selected_at` shown as "Entrou na fila em" (v2.81.0)
 - `GET /chats/inbox` - List inbox chats. `origin` object → `_type`; `assumed_at` always null (unassumed chats)
 - `GET /chats/mine` - List chats assigned to the authenticated user. `origin` object → `_type`; `assumed_at` raw column
@@ -5538,7 +5620,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /chats/archived` - List archived (finished or canceled) chats. `origin` object → `_type`; `assumed_at` raw column. `X-Total-Items` → header `N de TOTAL`; `department.selected_at` → "Entrou na fila em"; `created_at_*`/`finished_at_*` are applied before the total (v2.81.0)
 - `GET /chats/{id}/messages` - List messages of a chat in chronological order (`list_chat_messages`). Optional `include_image_transcription=true` returns the AI image descriptions (`media.transcription`)
 - `PUT /chats/{id}` - Update a chat (transfer attendant/department, link ticket)
-- `POST /chats/send_message` - Send a WhatsApp message (free text or HSM template), creating the chat
+- `POST /chats/send_message` - Send a WhatsApp message (free text or HSM template); reuses an open chat with the number on the same integration, otherwise creates one; optional `chat_flux_id` puts the chat on a chatbot step
 - `PUT /chats/{id}/archive` - Finish (archive) a chat
 - `PUT /chats/{id}/cancel` - Cancel (discard) a chat, no body; 202 with `job_id`, processed asynchronously (`cancel_chat`)
 - `GET /entities` - List custom field groups (`list_entities`)
@@ -5548,6 +5630,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `POST /entities` - Create a custom field group, optionally linked to a services catalog/area/item, desks or an equipment type (`create_entity`). Requires `manage_entities` role; catalog/ticket/equipment `applied_in` also requires a Tickets license
 - `PUT /entities/{id}` - Partially update a custom field group: rename, change description/desks/equipment type/menu_item, activate/inactivate (`update_entity`). `desk_ids` replaces the whole list (`[]` = all desks); `add_desk_ids`/`remove_desk_ids` are merged by the MCP before the PUT. `applied_in` and the catalog link are immutable (400 if sent)
 - `POST /entities/{entity_id}/fields` - Create a subfield (entity_field); accepts inline `options[]` for single_select/checkbox (`create_entity_field`). Omitting `options` on those types auto-creates a "Padrão" placeholder option
+- `GET /entities/{entity_id}/fields/{id}` - Get one subfield (`get_entity_field`; for single_select/checkbox also reads `GET /entity_fields/{id}/options`)
 - `PUT /entities/{entity_id}/fields/{id}` - Partially update a subfield: rename, change `required` (`update_entity_field`). `field_type` is immutable (400 if sent)
 - `POST /entity_fields/{entity_field_id}/options` - Add an option to a single_select/checkbox subfield (`create_entity_field_option`)
 - `PUT /entity_fields/{entity_field_id}/options/{id}` - Rename an option of a single_select/checkbox subfield (`update_entity_field_option`). **Note:** there is no DELETE for entity, entity_field or entity_field_option in the API v2 at any level — corrections go through these `update_*` tools or the portal; the reversible way to "undo" a group is `update_entity { active: false }`
@@ -5599,6 +5682,8 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /equipment-types` - List equipment types with optional `name` filter (partial, case-insensitive) (`list_equipment_types`). Paginated with `X-Total-Items`.
 - `GET /pre-tickets` - List pre-tickets (service requests in pre-triage) with optional filters (`list_pre_tickets`). Supports `archived`, `client_id`, `created_after`, `created_before`, `include_description`, pagination. Header `X-Total-Items` for total count. Requires Tickets license + "Gerenciar pré-tickets" permission.
 - `POST /pre-tickets` - Create a new pre-ticket (`create_pre_ticket`). `multipart/form-data`. Required: `title`, `description`, `requestor_name`, `requestor_telephone`. Optional: `requestor_email` (required only when the organization enforces e-mail on requestor registration), `requestor_id`, `requestor_ramal`, `requestor_country`, `client_id`, `files[]` (max 10, 25MB each).
+- `GET /integrations` - List the account's integrations (`list_integrations`); filters `active`, `_type`, `offset`, `limit`; X-Total-Items
+- `GET /recurrent-activities` - List scheduled activities (`list_recurrent_activities`); filters `active`, `desk_id`, `client_id`, `search`, `offset`, `limit`; X-Total-Items
 - `GET /templates/gupshup` - List HSM templates from the Gupshup integration (`list_gupshup_templates`). Filters: `integration_id`, `offset`, `limit`. Header `X-Total-Items` for total count. Requires "Gerenciar Modelos" permission.
 - `GET /templates/whatsapp_cloud` - List templates from the WhatsApp Cloud (Meta) integration (`list_whatsapp_cloud_templates`). Filters: `integration_id`, `status` (enum: APPROVED/MISSING_VARS/REJECTED/PENDING), `offset`, `limit`. Header `X-Total-Items` for total count. Requires "Gerenciar Modelos" permission.
 - `GET /services-catalogs` - List org-wide service catalogs (`list_services_catalogs`). Filter by `name` (ilike). Header `X-Total-Items`. Requires `service_catalogs_manage` role for write operations (read is unrestricted).

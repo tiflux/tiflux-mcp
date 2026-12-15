@@ -5,7 +5,8 @@
 const TiFluxAPI = require('../../api/tiflux-api');
 
 const slices = [
-  require('./listPreAppointments')
+  require('./listPreAppointments'),
+  require('./controlPreAppointment')
 ];
 
 class PreAppointmentTools {

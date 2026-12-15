@@ -1,5 +1,9 @@
 /**
- * Slice: send_message — envia mensagem (livre ou modelo HSM) por WhatsApp, criando o chat.
+ * Slice: send_message — envia mensagem (livre ou modelo HSM) por WhatsApp.
+ *
+ * Se ja existe chat nao finalizado com o numero na mesma integracao, a API usa esse
+ * chat (nao abre outro). `chat_flux_id` (opcional) poe o chat numa etapa do chatbot,
+ * sem atendente; o ID nao e descobrivel pela API e muda a cada publicacao do chatbot.
  *
  * Endpoint: POST /chats/send_message (via api.sendChatMessage).
  * Obrigatórios pela API: number, integration_id. Exige também ao menos um de message/template_id.
@@ -9,14 +13,14 @@
 
 const { textResponse } = require('../_shared/response');
 const { errorResponse, withValidationResponse, toolErrorResponse } = require('../_shared/errors');
-const { requireIntField, parseIntStrict } = require('../_shared/validators');
+const { requireIntField, parseIntStrict, ValidationError } = require('../_shared/validators');
 const { chatWriteApiError } = require('./chatWriteErrors');
 
 const schema = {
   name: 'send_message',
-  description: `Enviar uma mensagem por WhatsApp pelo TiFlux, criando o chat no envio. Use para mensagem livre (message) OU modelo HSM/modelo de chat (template_id), nunca os dois juntos.
+  description: `Enviar uma mensagem por WhatsApp pelo TiFlux. Se já existe um chat aberto com o número na mesma integração, a mensagem vai para esse chat (não abre outro); com chat_flux_id, esse chat sai do atendente e volta ao chatbot. Sem chat aberto, o envio cria o chat. Use para mensagem livre (message) OU modelo HSM/modelo de chat (template_id), nunca os dois juntos.
 
-Obrigatorios: number (telefone destino) e integration_id (integracao WhatsApp; tipos aceitos: gupshup, whatsapp_cloud). Por padrao o numero e validado como brasileiro — para outro pais informe country_code (ISO 3166-1 alpha-2, ex.: US).
+Obrigatorios: number (telefone destino) e integration_id (integracao WhatsApp; tipos aceitos: gupshup, whatsapp_cloud; IDs em list_integrations). Por padrao o numero e validado como brasileiro — para outro pais informe country_code (ISO 3166-1 alpha-2, ex.: US).
 
 **message e texto plano (NAO Markdown/HTML):** o WhatsApp usa marcacao propria (*negrito*, _italico_); nao envie HTML, apareceria literal.
 
@@ -73,6 +77,10 @@ Para HSM com variaveis use parameters (corpo) e header_parameters (cabecalho, ap
       archive: {
         type: 'boolean',
         description: 'Default false. true = cria e envia direto para encerrados.'
+      },
+      chat_flux_id: {
+        type: 'number',
+        description: 'ID da etapa do chatbot em que o chat fica após o envio. Use SÓ quando o usuário informar o número da etapa. NUNCA invente nem deduza pelo nome do fluxo: nenhuma ferramenta lista as etapas. A etapa precisa estar publicada e aguardar resposta do cliente. O ID muda a cada publicação do chatbot. Não use com archive=true. O chat fica sem atendente.'
       }
     },
     required: ['number', 'integration_id']
@@ -80,7 +88,23 @@ Para HSM com variaveis use parameters (corpo) e header_parameters (cabecalho, ap
 };
 
 const NUMBER_HINT = 'Informe number com o telefone de destino só com dígitos, com DDD e sem "+", espaços ou traços (ex: 11999998888). Para outro país, informe também country_code.';
-const INTEGRATION_ID_HINT = 'Informe integration_id com o ID da integração WhatsApp (inteiro). O ID aparece em list_whatsapp_cloud_templates e list_gupshup_templates (campo integração de cada modelo).';
+const INTEGRATION_ID_HINT = 'Informe integration_id com o ID da integração WhatsApp (inteiro). O ID aparece em list_integrations (type whatsapp_cloud ou gupshup) e em list_whatsapp_cloud_templates / list_gupshup_templates.';
+const CHAT_FLUX_HINT = 'Informe chat_flux_id como inteiro positivo com o ID da etapa que o usuário informou. Se o usuário não deu o número, pergunte: nenhuma ferramenta lista as etapas do chatbot.';
+const CHAT_FLUX_422_HINT = 'A etapa não existe, não está publicada ou não aguarda resposta do cliente. O ID da etapa muda a cada publicação do chatbot: peça ao usuário o ID atual. Nenhuma ferramenta lista as etapas.';
+const DEFAULT_422_HINT = 'Verifique o number (e country_code se não-BR), o integration_id e o conteúdo (message ou template_id).';
+
+/** chat_flux_id opcional: inteiro > 0 (a API exige numericality > 0). */
+function parseChatFluxId(value) {
+  if (value === undefined || value === null || value === '') return undefined;
+  const id = parseIntStrict(value, 'chat_flux_id', { hint: CHAT_FLUX_HINT });
+  if (id < 1) throw new ValidationError('chat_flux_id deve ser um número inteiro positivo', { hint: CHAT_FLUX_HINT });
+  return id;
+}
+
+/** O erro da API cita o chat_flux_id? (422 da etapa ou da combinacao com archive) */
+function mentionsChatFlux(response) {
+  return typeof response?.error === 'string' && response.error.includes('chat_flux_id');
+}
 
 async function execute(args, { api }) {
   // Coerção estrita de number/integration_id: rejeita telefone formatado
@@ -121,6 +145,15 @@ async function execute(args, { api }) {
     );
   }
 
+  const chatFluxId = parseChatFluxId(args.chat_flux_id);
+  // A API recusa a combinacao (422); erro local evita a chamada e explica o porque.
+  if (chatFluxId !== undefined && (archive === true || archive === 'true')) {
+    return errorResponse(
+      `**⚠️ chat_flux_id não combina com archive=true**\n\n` +
+      `*\`chat_flux_id\` não combina com \`archive=true\`: o chat iria para encerrados e não ficaria com o chatbot. Remova um dos dois.*`
+    );
+  }
+
   try {
     const messageData = { number, integration_id };
 
@@ -135,13 +168,14 @@ async function execute(args, { api }) {
     if (parameters !== undefined) messageData.parameters = parameters;
     if (header_parameters !== undefined) messageData.header_parameters = header_parameters;
     if (archive !== undefined) messageData.archive = archive;
+    if (chatFluxId !== undefined) messageData.chat_flux_id = chatFluxId;
 
     const response = await api.sendChatMessage(messageData);
 
     if (response.error) {
       return chatWriteApiError(response, {
         label: 'enviar mensagem',
-        validationHint: 'Verifique o number (e country_code se não-BR), o integration_id e o conteúdo (message ou template_id).'
+        validationHint: mentionsChatFlux(response) ? CHAT_FLUX_422_HINT : DEFAULT_422_HINT
       });
     }
 
@@ -153,6 +187,7 @@ async function execute(args, { api }) {
     if (messageData.ticket_number !== undefined) detailsText += `• Ticket vinculado: #${messageData.ticket_number}\n`;
     if (messageData.department_id !== undefined) detailsText += `• Departamento: ID ${messageData.department_id}\n`;
     if (messageData.client_id !== undefined) detailsText += `• Cliente: ID ${messageData.client_id}\n`;
+    if (chatFluxId !== undefined) detailsText += `• Etapa do chatbot: ID ${chatFluxId} (sem atendente; o chatbot trata a próxima resposta do cliente)\n`;
     if (archive) detailsText += `• Arquivado após envio: sim\n`;
     if (response.data?.job_id) detailsText += `• Job: ${response.data.job_id}\n`;
 

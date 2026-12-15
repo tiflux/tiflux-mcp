@@ -171,4 +171,46 @@ function isRealDate(y, m, d) {
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
 }
 
-module.exports = { REQUIRED_FIELD_HINTS, ID_PARAM_HINTS, ISO_DATE_PATTERN, isRealDate, ValidationError, isValidationError, requireField, parseIntStrict, requireIntField, normalizeTicketNumber, requireTicketNumber, requirePathIdField };
+
+/**
+ * Filtro booleano opcional (`active` etc.): aceita true/false ou "true"/"false";
+ * ausente/vazio → undefined; qualquer outro valor lança ValidationError antes da API
+ * (a API v2 responde 422 42201 para "talvez"). Extraido quando o 3o slice precisou.
+ */
+function parseOptionalBoolean(value, field, { hint } = {}) {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  throw new ValidationError(`${field} deve ser true ou false (recebido: ${JSON.stringify(value)})`, {
+    hint: hint || `Use ${field}: true ou ${field}: false, ou omita o campo.`
+  });
+}
+
+/** Teto de itens por pagina da API v2 (acima disso ela responde 422). */
+const MAX_PAGE_LIMIT = 200;
+
+/**
+ * offset/limit de listagem paginada com validacao local: limit acima de 200 ou
+ * nao inteiro positivo lança ValidationError (a API devolveria 422); offset invalido
+ * idem. Ausentes → defaults da API (offset 1, limit 20).
+ * @returns {{offset: number, limit: number}}
+ */
+function parsePageArgs({ offset, limit } = {}) {
+  const pick = (value, field, fallback) => {
+    if (value === undefined || value === null || value === '') return fallback;
+    const num = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value.trim()) : value;
+    if (!Number.isInteger(num) || num < 1) {
+      throw new ValidationError(`${field} deve ser um número inteiro positivo`, { hint: `Use ${field} a partir de 1, ou omita o campo.` });
+    }
+    return num;
+  };
+  const page = { offset: pick(offset, 'offset', 1), limit: pick(limit, 'limit', 20) };
+  if (page.limit > MAX_PAGE_LIMIT) {
+    throw new ValidationError(`limit aceita no máximo ${MAX_PAGE_LIMIT}`, {
+      hint: `Use limit: ${MAX_PAGE_LIMIT} (ou menos) e avance com offset para ver as próximas páginas.`
+    });
+  }
+  return page;
+}
+
+module.exports = { MAX_PAGE_LIMIT, parseOptionalBoolean, parsePageArgs, REQUIRED_FIELD_HINTS, ID_PARAM_HINTS, ISO_DATE_PATTERN, isRealDate, ValidationError, isValidationError, requireField, parseIntStrict, requireIntField, normalizeTicketNumber, requireTicketNumber, requirePathIdField };

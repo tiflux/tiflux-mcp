@@ -25,7 +25,9 @@ const slices = [
   require('./createClientContact'),
   require('./updateClientContact'),
   require('./deleteClientContact'),
-  require('./getClientsHealthReport')
+  require('./getClientsHealthReport'),
+  require('./listClientFiles'),
+  require('./getClientFile')
 ];
 
 class ClientTools {

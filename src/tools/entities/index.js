@@ -9,6 +9,7 @@ const slices = [
   require('./getEntity'),
   require('./listEntityFields'),
   require('./listEntityFieldOptions'),
+  require('./getEntityField'),
   require('./createEntity'),
   require('./updateEntity'),
   require('./createEntityField'),

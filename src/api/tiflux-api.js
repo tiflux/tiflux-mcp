@@ -1518,6 +1518,50 @@ class TiFluxAPI {
   }
 
   /**
+   * Inicia (play) ou pausa (stop) o cronometro de pre-apontamento do usuario autenticado.
+   * POST /tickets/{ticket_number}/pre-appointments?_action=play|stop (sem body).
+   * So transporte; escrita retenta so em 429 (politica padrao de metodo).
+   */
+  async controlPreAppointment(ticketNumber, action) {
+    const params = new URLSearchParams({ _action: action });
+    return await this.makeRequest(`/tickets/${encodeURIComponent(ticketNumber)}/pre-appointments?${params.toString()}`, 'POST');
+  }
+
+  /** GET /integrations — integracoes da organizacao (com X-Total-Items). */
+  async listIntegrations(filters = {}) {
+    const params = this._pageParams(filters);
+    if (filters.active !== undefined) params.append('active', filters.active);
+    if (filters._type) params.append('_type', filters._type);
+    return this._attachTotalItems(await this.makeRequest(`/integrations?${params.toString()}`));
+  }
+
+  /** GET /recurrent-activities — atividades agendadas (com X-Total-Items). */
+  async listRecurrentActivities(filters = {}) {
+    const params = this._pageParams(filters);
+    if (filters.active !== undefined) params.append('active', filters.active);
+    if (filters.desk_id !== undefined) params.append('desk_id', filters.desk_id);
+    if (filters.client_id !== undefined) params.append('client_id', filters.client_id);
+    if (filters.search) params.append('search', filters.search);
+    return this._attachTotalItems(await this.makeRequest(`/recurrent-activities?${params.toString()}`));
+  }
+
+  /** GET /clients/{client_id}/files — arquivos do cliente (com X-Total-Items). */
+  async listClientFiles(clientId, filters = {}) {
+    const params = this._pageParams(filters);
+    return this._attachTotalItems(await this.makeRequest(`/clients/${encodeURIComponent(clientId)}/files?${params.toString()}`));
+  }
+
+  /** GET /clients/{client_id}/files/{id}. */
+  async getClientFile(clientId, fileId) {
+    return await this.makeRequest(`/clients/${encodeURIComponent(clientId)}/files/${encodeURIComponent(fileId)}`);
+  }
+
+  /** GET /entities/{entity_id}/fields/{id} — detalhe de um subcampo. */
+  async getEntityField(entityId, fieldId) {
+    return await this.makeRequest(`/entities/${encodeURIComponent(entityId)}/fields/${encodeURIComponent(fieldId)}`);
+  }
+
+  /**
    * Busca o historico de estagios e SLAs de um ticket
    * GET /tickets/{ticket_number}/stages-slas
    */
@@ -2255,7 +2299,8 @@ class TiFluxAPI {
       'client_id',
       'parameters',
       'header_parameters',
-      'archive'
+      'archive',
+      'chat_flux_id'
     ];
     fields.forEach(field => {
       if (messageData[field] !== undefined) messageObject[field] = messageData[field];
@@ -2392,7 +2437,7 @@ class TiFluxAPI {
 
     if (filters.value) params.append('value', filters.value);
 
-    return await this.makeRequest(`/entity_fields/${entityFieldId}/options?${params.toString()}`);
+    return await this.makeRequest(`/entity_fields/${encodeURIComponent(entityFieldId)}/options?${params.toString()}`);
   }
 
   /**
