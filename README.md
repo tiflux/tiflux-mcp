@@ -146,7 +146,7 @@ Qualquer cliente MCP funciona com o servidor hospedado:
 
 - **Tickets**: criar, consultar, atualizar, fechar, cancelar, reabrir e listar tickets com filtros avançados — incluindo transferência de mesa, histórico de estágios e SLA; cumprimento de SLA (percentual de SLA de solução e de atendimento cumprido nos tickets fechados) do recorte, por responsável e por mesa, e total de solicitantes únicos, numa consulta (`list_tickets` com `group_by` `sla`, `responsible,sla`, `desk,sla` e `requestor`); relatório de avaliações de atendimento (CSAT) com comparação de período (`get_tickets_feedback_report`); valores extras cobrados do cliente, com faturado × a faturar (`list_ticket_extra_values`), custos internos da operação (`list_ticket_internal_costs`) e deslocamentos e caronas lançados no ticket, com os totais avulsos × contrato (`list_ticket_shift_entries`), somente leitura; agrupar um ticket em outro, com o agrupado cancelado (`merge_ticket`, irreversível)
 - **Comunicações internas e respostas**: criar, listar, editar e excluir comunicações internas e respostas de tickets, com anexos (até 10 arquivos de 25MB cada); registrar resposta em nome do cliente (`create_client_answer`, só Administrador)
-- **Apontamentos de horas**: criar e listar apontamentos de trabalho em tickets; listagem global por período com filtros server-side (`list_appointments_global`); relatório agregado de apoio N2 por técnico e mesa com totalizadores (`list_appointments_report`); pré-apontamentos (cronômetros em andamento) via `list_pre_appointments`; iniciar e pausar o cronômetro de apontamento do ticket, como o botão "Play apontamento" (`control_pre_appointment`, vale para o usuário autenticado). O detalhe de valorização mostra o aditivo do contrato (número, versão e modalidade).
+- **Apontamentos de horas**: criar, corrigir (`update_appointment`, com o antes e o depois do que mudou) e listar apontamentos de trabalho em tickets; listagem global por período com filtros server-side (`list_appointments_global`); relatório agregado de apoio N2 por técnico e mesa com totalizadores (`list_appointments_report`); pré-apontamentos (cronômetros em andamento) via `list_pre_appointments`; iniciar e pausar o cronômetro de apontamento do ticket, como o botão "Play apontamento" (`control_pre_appointment`, vale para o usuário autenticado). O detalhe de valorização mostra o aditivo do contrato (número, versão e modalidade).
 - **Chats (WhatsApp)**: listar caixa de entrada/meus/em atendimento/arquivados, ler o conteúdo/mensagens de um chat (`list_chat_messages`, incluindo a transcrição já existente dos áudios e, com `include_image_transcription`, a descrição das imagens já descritas pelo Agente de IA ou pela triagem — sem gerar texto novo nem consumir créditos; exige acesso aos recursos de IA do TiFlux), transferir e vincular chats, enviar mensagens, finalizar e cancelar atendimentos (`cancel_chat` — sem ticket nem item de catálogo); relatório de avaliações de atendimento (CSAT) com comparação de período (`get_chats_feedback_report`)
 - **Clientes**: CRUD completo — dados cadastrais, mesas e grupos técnicos vinculados, usuários do portal e permissões de e-mail; saúde da carteira com faixa por cliente (vermelho, amarelo, verde) e o motivo de cada faixa (`get_clients_health_report`); arquivos anexados ao cadastro do cliente, lista e detalhe com link temporário (`list_client_files`, `get_client_file`; só leitura)
 - **Usuários/Agentes** (admin): criar, consultar e atualizar agentes/atendentes — incluindo licenças, grupo técnico por nome e ativar/inativar (requer chave de administrador); atualizar o próprio perfil — nome, ramal e telefone (`update_my_profile`; troca de e-mail bloqueada no MCP)
@@ -2548,7 +2548,7 @@ Remove an internal communication from a ticket in Tiflux.
 ## Appointments (Time Tracking)
 
 ### create_appointment
-Create a new appointment (work-hour record) on a specific ticket. Supports both non-valued (simple) and valued appointments (attended externally/remotely/internally, with contract or loose service billing, optional travel shift, guarantee flag, and manual value).
+Create a new appointment (work-hour record) on a specific ticket. Supports both non-valued (simple) and valued appointments (attended externally/remotely/internally, with contract or loose service billing, optional travel shift, guarantee flag, and manual value). To fix an appointment already entered, use `update_appointment` (`create_appointment` creates another one).
 
 **Parameters (required):**
 - `ticket_number` (string, required): Ticket number where the appointment will be created (digits only; `"#123"` is accepted). To find the number, use `list_tickets`.
@@ -2619,8 +2619,69 @@ Create a new appointment (work-hour record) on a specific ticket. Supports both 
 }
 ```
 
+### update_appointment
+Fix an appointment already entered on a ticket (time range, date, description, attendance type, contract or loose service, displacement, guarantee or value). **Partial edit:** send only what changes; every omitted field stays as it is. To find the `appointment_id`, use `list_appointments` on the ticket. Do not use `create_appointment` to fix an entry — it creates another appointment. The answer shows the **before and after**.
+
+**Description (tool schema):** "Corrigir um apontamento já lançado num ticket (horário, data, descrição, tipo de atendimento, contrato ou serviço avulso, deslocamento, garantia ou valor). Envie só o que muda; o resto fica como está. Para achar o appointment_id, use list_appointments do ticket. Não use create_appointment para corrigir: isso cria outro apontamento. Não envie campo em branco: para manter, omita. Ao trocar attendance_kind, informe o novo contrato ou serviço avulso. A resposta mostra o antes e o depois. ..." (followed by the refusals below).
+
+**Parameters:**
+- `ticket_number` (string, required): ticket of the appointment (digits only; `"#123"` is accepted).
+- `appointment_id` (integer, required): ID of the appointment to fix (from `list_appointments`).
+- Optional, same format as `create_appointment` (date `YYYY-MM-DD`, time `HH:MM`, no future date): `date`, `init_time`, `end_time`, `description`, `external_user_name`, `attendance`, `attendance_kind`, `contract_rider_id`, `loose_service_id`, `shift_id`, `shift_owner_ticket_number`, `guarantee`, `value`.
+- `attendance` and `attendance_kind` are **not** required here (unlike `create_appointment` on valued desks): omit them to keep the current ones. Changing `attendance` removes the displacement; changing `attendance_kind` requires the new link (`loose_service_id`/`loose_service_name` for Loose, `contract_rider_id`/`contract_name` for Contract).
+- Name resolution, like `create_appointment`: `contract_name`, `loose_service_name`, `shift_name`. They are resolved with the context of the **resulting** appointment: the `date` sent or, if omitted, the current one (the contract rider must be valid on that date); for `shift_name`, the `attendance_kind` and contract sent or, if omitted, the current ones.
+
+**Checked before calling the API (no request is sent):**
+- At least one field to change ("nada para alterar").
+- `date`, `init_time`, `end_time`, `description`, `contract_name`, `loose_service_name`, `shift_name`, `value` and `guarantee` sent **blank** are refused: to keep a value, omit the field (the API also refuses blank date/time/description with 422).
+- `guarantee` accepts `true`/`false` (also as the strings `"true"`/`"false"`); `value` must be a number (e.g. `250.5` or `"250.50"`).
+- Conflicts between the fields sent: `shift_id`/`shift_name` with `shift_owner_ticket_number`; `value` with `guarantee: true`; contract (`contract_rider_id`/`contract_name`) with loose service (`loose_service_id`/`loose_service_name`); `end_time` earlier than `init_time` when both are sent; `external_user_name` over 255 characters or with `<`/`>`.
+- Rules that depend on the current appointment (changing the type requires the new contract/loose service, displacement only on External, value only on Loose) are **not** repeated by the tool: the API checks them on the resulting appointment (current values + what was sent) and answers per field.
+
+**Before and after:** API v2 has no GET for a single appointment, so the tool reads the ticket's appointment list (`GET /tickets/{n}/appointments`, pages of 200, up to 5 pages) to find the current state. If the list ends without the ID, nothing is sent and the answer points to `list_appointments`. If that read fails, or the ID is not among the first 1000 appointments (5 full pages), the edit still goes through (the API answers 404 if the ID does not exist) and the answer lists the fields sent, saying it could not compare.
+
+**Returns:**
+```
+**✅ Apontamento #39 atualizado no ticket #123**
+
+**O que mudou:**
+• Horário: 09:00 - 10:00 → 09:00 - 10:30
+• Valor: R$ 200,00 → R$ 250,50 (manual)
+
+**Como ficou:**
+**Data:** 2024-05-10
+**Horário:** 09:00 - 10:30
+**Descrição:** ...
+**Atendente:** Fulano
+**Valorização:** Remoto · Avulso · Serviço avulso X (#3) · valor R$ 250,50 (manual)
+```
+- "O que mudou" compares the appointment before and after, field by field (date, time range, description, external executor, attendance, service type, contract/rider, loose service, displacement, ride, guarantee, value). It also shows what the API changed on its own (e.g. the loose service removed when switching to Contract, the displacement removed when leaving External, the value recalculated). A field sent with the same value does not appear. The old and new descriptions are cut at 200 characters each in this section; the full description appears once, under "Como ficou".
+- "Como ficou" also echoes what was resolved by name (`**Contrato:** Acme (#82657, aditivo 241597)`), like `create_appointment`.
+
+**Refusals (403 `40301`, reason in the message; `Código`/`Mensagem` unchanged, the Portuguese sentence goes in `**Como resolver:**`):**
+
+| API reason | What the tool says |
+|---|---|
+| `The appointment cannot be edited because the ticket is already billed` | billed ticket: the appointment can no longer be changed |
+| `The appointment cannot be edited while the ticket SLA is paused` | resume the ticket SLA and try again |
+| `You need the permission to edit closed tickets to edit appointments of a closed ticket` | closed ticket: requires the permission "Editar valores de tickets fechados" |
+| `You can only edit your own appointments` | without "Editar apontamentos de todos", only your own appointments |
+| `You are not authorized to access this page.` (generic, no reason given) | the API does not say why; common causes: someone else's appointment without "Editar apontamentos de todos", missing appointments permission, or no access to the ticket's desk |
+
+Other errors: 403 `40304` → Tickets license message; 404 → appointment of another ticket or nonexistent (use `list_appointments`); 422 → the `create_appointment` detectors (contract without "Permitir apontar", rider out of validity, valorization required) and, keeping the `Mensagem:` line intact, a `**Como resolver:**` hint for an overlapping time range of the same attendant, for a revised ticket whose contract cycle was already billed, and for desks **without valorization** (only date, time, description and `external_user_name` can be changed there). Timeout or network error: the write is not retried and the answer says it may have been applied — check with `list_appointments` before repeating.
+
+**Example (fix the time range):**
+```json
+{
+  "ticket_number": "123",
+  "appointment_id": 39,
+  "init_time": "09:00",
+  "end_time": "10:30"
+}
+```
+
 ### list_appointments
-List appointments (work-hour records) of a specific ticket with optional filters. When available, each appointment card includes valorization details (attendance type, contract or loose service, contract rider, travel shift, value) and geolocation entries.
+List appointments (work-hour records) of a specific ticket with optional filters. When available, each appointment card includes valorization details (attendance type, contract or loose service, contract rider, travel shift, value) and geolocation entries. The ID of each appointment (`Apontamento #ID`) is the `appointment_id` used by `update_appointment` to fix it.
 
 **Header (v2.81.0):** `N de TOTAL` (`X-Total-Items`) or `N nesta página` — was `N encontrados`, the page size.
 
@@ -5019,7 +5080,7 @@ The fallback returns only the **highest-scoring group** of matches — so single
 
 This applies to: `create_ticket`, `update_ticket`, `list_tickets`, `search_stage`, `search_catalog_item`, `get_desk`, `list_desk_priorities`, and `list_desk_services_catalogs`.
 
-**Appointment valorization resolution** (`create_appointment`): three additional name parameters resolve valorization IDs scoped to the ticket itself — no cross-organization ambiguity:
+**Appointment valorization resolution** (`create_appointment` and `update_appointment`): three additional name parameters resolve valorization IDs scoped to the ticket itself — no cross-organization ambiguity:
 - `contract_name` → resolves to `contract_rider_id` (fuzzy match over `contract_riders[].contract.name` — returns the **rider ID**, not the contract ID)
 - `loose_service_name` → resolves to `loose_service_id` (fuzzy match over available loose services)
 - `shift_name` → resolves to `shift_id` (fuzzy match over available travel shifts for the ticket)
@@ -5641,8 +5702,9 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `POST /tickets/{ticket_number}/merge` - Merge a ticket into another; the merged ticket is cancelled, irreversible (`merge_ticket`)
 - `PUT /tickets/{ticket_number}/checklists/{id}/items/{index}` - Fill or clear a single checklist field (`update_ticket_checklist_item`; payload: `{ value }` for text/textarea/value/radio or `{ options: [{id, checked}] }` for checkbox; `{ value: null }` clears any field)
 - `POST /tickets/{ticket_number}/appointments` - Create a ticket appointment. Supports 9 valorization fields: `attendance` (1/2/3), `attendance_kind` (1/2), `contract_rider_id`, `loose_service_id`, `shift_id`, `shift_owner_ticket_number`, `guarantee`, `value`, `external_user_name`. Plus 3 name-resolution params: `shift_name`, `loose_service_name`, `contract_name`.
+- `PUT /tickets/{ticket_number}/appointments/{id}` - Partial edit of a ticket appointment (accepts PATCH too); returns the full appointment (same view as the list). Used by `update_appointment`, which reads `GET /tickets/{ticket_number}/appointments` first for the before/after.
 - `GET /appointments` - List global appointments across all tickets with server-side filters (user_ids, desk_ids, client_ids, contract_ids, contract_group_ids, start_date, end_date, include_valorization); returns X-Total-Items header. Response includes `external_user_name`, `valorization.shift_owner_ticket`, and `contract` at the item top level (view :global). Used by `list_appointments_global` and `list_appointments_report`.
-- `GET /tickets/{ticket_number}/appointments` - List ticket appointments with filters; returns X-Total-Items header. Response includes `external_user_name` and `valorization.shift_owner_ticket`. Used by `list_appointments`.
+- `GET /tickets/{ticket_number}/appointments` - List ticket appointments with filters; returns X-Total-Items header. Response includes `external_user_name` and `valorization.shift_owner_ticket`. Used by `list_appointments` and by `update_appointment` ("before" read).
 - `GET /tickets/{ticket_number}/pre-appointments` - List open (in-progress) time records for a ticket; returns X-Total-Items header. Requires "Criar e editar apontamentos" permission and Tickets license. Used by `list_pre_appointments`.
 - `POST /tickets/{ticket_number}/pre-appointments?_action=play|stop` - Start or pause the authenticated user's stopwatch on a ticket (`control_pre_appointment`)
 - `GET /chats/{id}` - Retrieve chat details. `origin` is an object `{ integration_id, _type, fields }`; displayed as `_type`. `assumed_at` synthesized for legacy chats (may differ from listing). `department.selected_at` shown as "Entrou na fila em" (v2.81.0)

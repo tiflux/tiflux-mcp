@@ -15,7 +15,7 @@ const { compactValorizationLine, riderLabel } = require('./valorizationCompact')
 
 const schema = {
   name: 'list_appointments',
-  description: 'Listar apontamentos (registros de horas trabalhadas) de um ticket específico com filtros opcionais. Quando disponível, inclui informações de valorização (tipo de atendimento, contrato ou serviço avulso, aditivo do contrato com número, versão e modalidade, deslocamento, valor cobrado) e geolocalização.',
+  description: 'Listar apontamentos (registros de horas trabalhadas) de um ticket específico com filtros opcionais. Quando disponível, inclui informações de valorização (tipo de atendimento, contrato ou serviço avulso, aditivo do contrato com número, versão e modalidade, deslocamento, valor cobrado) e geolocalização. O ID de cada apontamento ("Apontamento #ID") é o appointment_id usado em update_appointment para corrigi-lo.',
   inputSchema: {
     type: 'object',
     properties: {

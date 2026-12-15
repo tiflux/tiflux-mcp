@@ -355,8 +355,29 @@ async function resolveContractName(api, ticketNumber, serviceDate, contractName)
   return { error: false, contractRiderId: pick.item.id, contractRider: pick.item };
 }
 
+/**
+ * contract.id do aditivo informado por ID, para filtrar os deslocamentos de shift_name
+ * (D1 da spec 2026-09-24). 1 chamada a service-types; aditivo ausente na lista ou
+ * erro devolvido pela API (response.error) → undefined (segue sem filtro). Excecao lancada
+ * pelo client (nao esperada: o TiFluxAPI devolve {error}) propaga para o chamador.
+ *
+ * @param {object} api - instancia de TiFluxAPI
+ * @param {string|number} ticketNumber
+ * @param {string} [serviceDate] - data do apontamento (YYYY-MM-DD)
+ * @param {number} contractRiderId - ID do aditivo
+ * @returns {Promise<number|undefined>}
+ */
+async function resolveRiderContractId(api, ticketNumber, serviceDate, contractRiderId) {
+  const stResponse = await api.fetchTicketServiceTypes(ticketNumber, serviceDate ? { date: serviceDate } : {});
+  if (stResponse.error) return undefined;
+  const riders = (stResponse.data && stResponse.data.contract_riders) || [];
+  const rider = riders.find(r => r.id === contractRiderId);
+  return rider?.contract ? rider.contract.id : undefined;
+}
+
 module.exports = {
   resolveShiftName,
+  resolveRiderContractId,
   resolveLooseServiceName,
   resolveContractName,
   pickValorizationMatch,

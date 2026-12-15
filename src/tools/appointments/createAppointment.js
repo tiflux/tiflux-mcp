@@ -26,14 +26,15 @@
  */
 
 const { textResponse, createdRef } = require('../_shared/response');
-const { errorResponse, apiFailureResponse, toolErrorResponse, withValidationResponse, extractApiErrorCode, extractApiErrorDetail, TICKETS_LICENSE_ERROR_CODE, ticketsLicenseErrorResponse } = require('../_shared/errors');
-const { requireField, parseIntStrict, requireTicketNumber } = require('../_shared/validators');
+const { errorResponse, apiFailureResponse, toolErrorResponse, withValidationResponse, extractApiErrorCode, TICKETS_LICENSE_ERROR_CODE, ticketsLicenseErrorResponse } = require('../_shared/errors');
+const { requireField, requireTicketNumber } = require('../_shared/validators');
 const { currencyBRL } = require('../_shared/format');
-const { resolveShiftName, resolveLooseServiceName, resolveContractName } = require('./valorizationResolver');
+const { resolveShiftName, resolveLooseServiceName, resolveContractName, resolveRiderContractId } = require('./valorizationResolver');
+const { optionalInt, appointmentLines, resolvedLines, knownAppointment422Response } = require('./appointmentFormat');
 
 const schema = {
   name: 'create_appointment',
-  description: 'Criar um novo apontamento (registro de horas trabalhadas) em um ticket específico. Suporta apontamentos sem valorização (mesas sem contrato) e com valorização (atendimento externo/remoto/interno, contrato ou serviço avulso, deslocamento, garantia, valor manual e executor externo). Se o contrato do aditivo estiver com "Permitir apontar" desligado, a API recusa e a tool devolve "Contrato não permite apontamento" (escolha outro aditivo via get_ticket_service_types ou libere com update_contract allow_appointment:true).',
+  description: 'Criar um novo apontamento (registro de horas trabalhadas) em um ticket específico. Suporta apontamentos sem valorização (mesas sem contrato) e com valorização (atendimento externo/remoto/interno, contrato ou serviço avulso, deslocamento, garantia, valor manual e executor externo). Se o contrato do aditivo estiver com "Permitir apontar" desligado, a API recusa e a tool devolve "Contrato não permite apontamento" (escolha outro aditivo via get_ticket_service_types ou libere com update_contract allow_appointment:true). Para corrigir um apontamento já lançado, use update_appointment (create_appointment cria outro).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -183,42 +184,6 @@ function validateCrossField(p) {
 }
 
 /**
- * Linha de eco do contrato resolvido (D3 da spec 2026-09-24). Sem chamada extra —
- * usa so o que ja foi resolvido em memoria durante execute().
- *
- * @param {{source: 'name'|'id', id: number, contractRider?: object}} [contract]
- * @returns {string}
- */
-function contractResolvedLine(contract) {
-  if (!contract) return '';
-  if (contract.source === 'name' && contract.contractRider) {
-    const cr = contract.contractRider;
-    const name = (cr.contract && cr.contract.name) || '—';
-    const contractId = cr.contract ? cr.contract.id : '—';
-    return `**Contrato:** ${name} (#${contractId}, aditivo ${cr.id})\n`;
-  }
-  return `**Contrato:** aditivo ${contract.id}\n`;
-}
-
-/** Linha de eco do servico avulso resolvido (D3). Mesma logica de contractResolvedLine. */
-function looseServiceResolvedLine(looseService) {
-  if (!looseService) return '';
-  if (looseService.source === 'name' && looseService.looseService) {
-    return `**Serviço avulso:** ${looseService.looseService.name} (ID ${looseService.looseService.id})\n`;
-  }
-  return `**Serviço avulso:** ID ${looseService.id}\n`;
-}
-
-/** Linha de eco do deslocamento resolvido (D3). Mesma logica de contractResolvedLine. */
-function shiftResolvedLine(shift) {
-  if (!shift) return '';
-  if (shift.source === 'name' && shift.shift) {
-    return `**Deslocamento:** ${shift.shift.name} (ID ${shift.shift.id})\n`;
-  }
-  return `**Deslocamento:** ID ${shift.id}\n`;
-}
-
-/**
  * Formata a resposta 201 de criacao de apontamento.
  * Exportado para poder ser testado isolado.
  *
@@ -232,25 +197,12 @@ function shiftResolvedLine(shift) {
  */
 function formatCreatedAppointment(appointment, ticketNumber, hadLooseService, resolved = {}) {
   const id = appointment.id || 'N/A';
-  const date = appointment.date || 'N/A';
-  const initTime = appointment.init_time || '?';
-  const endTime = appointment.end_time || '?';
-  const desc = appointment.description || '';
-  const userName = appointment.user?.name || 'Usuário não informado';
 
   let text =
     `**✅ Apontamento${createdRef(appointment.id)} criado com sucesso no ticket #${ticketNumber}!**\n\n` +
     `**Ticket:** #${ticketNumber}\n` +
     `**ID do Apontamento:** ${id}\n` +
-    `**Data:** ${date}\n` +
-    `**Horário:** ${initTime} - ${endTime}\n` +
-    `**Descrição:** ${desc}\n` +
-    `**Atendente:** ${userName}\n`;
-
-  // external_user_name — so quando presente
-  if (appointment.external_user_name) {
-    text += `**Executor externo:** ${appointment.external_user_name}\n`;
-  }
+    appointmentLines(appointment);
 
   // value — so existe na resposta quando houve loose_service_id
   if (hadLooseService && appointment.value !== undefined && appointment.value !== null) {
@@ -258,110 +210,10 @@ function formatCreatedAppointment(appointment, ticketNumber, hadLooseService, re
   }
 
   // Eco do que foi resolvido (D3) — so imprime o que foi de fato informado/resolvido.
-  text += contractResolvedLine(resolved.contract);
-  text += looseServiceResolvedLine(resolved.looseService);
-  text += shiftResolvedLine(resolved.shift);
+  text += resolvedLines(resolved);
 
   text += `\n*✅ Apontamento registrado via API TiFlux*`;
   return text;
-}
-
-/**
- * True quando a resposta e 422 e `detail.contract_rider_id` (string ou array)
- * contem o trecho informado. Base dos detectores de erro de aditivo abaixo.
- *
- * @param {object} response - resposta de erro da API
- * @param {string} fragment - trecho fixo (em ingles) da mensagem da API
- * @returns {boolean}
- */
-function contractRiderErrorIncludes(response, fragment) {
-  if (response.status !== 422) return false;
-  const detail = extractApiErrorDetail(response);
-  if (!detail) return false;
-  return [detail.contract_rider_id].flat().some(
-    msg => typeof msg === 'string' && msg.includes(fragment)
-  );
-}
-
-/**
- * Detecta o 422 de contrato com "Permitir apontar" desligado
- * (`allow_appointment:false`): `detail.contract_rider_id` contendo
- * "does not allow appointments" (texto fixo em ingles da API). O aditivo desse
- * contrato tambem some de get_ticket_service_types. Null quando o 422 tem outra
- * causa — nunca engolir 422 desconhecido.
- *
- * @param {object} response - resposta de erro da API
- * @param {string|number} ticketNumber
- * @returns {object|null}
- */
-function contractAppointmentNotAllowedResponse(response, ticketNumber) {
-  if (!contractRiderErrorIncludes(response, 'does not allow appointments')) return null;
-
-  return errorResponse(
-    `**❌ Contrato não permite apontamento**\n\n` +
-    `O aditivo informado em \`contract_rider_id\` pertence a um contrato com "Permitir apontar" desligado, ` +
-    `então o apontamento no ticket #${ticketNumber} foi recusado.\n\n` +
-    `**Como resolver:**\n` +
-    `• Escolha outro aditivo (os que aceitam apontamento aparecem em \`get_ticket_service_types\`).\n` +
-    `• Ou libere o apontamento no contrato com \`update_contract\` (\`allow_appointment: true\`), ` +
-    `o que exige a permissão "Gerenciar contratos".`
-  );
-}
-
-/**
- * Detecta o 422 de aditivo cancelado ou fora de vigencia (item 5).
- * Casa: status 422 + detail.contract_rider_id contendo "is cancelled or no longer valid".
- * Null quando o 422 tem outra causa — nunca engolir 422 desconhecido.
- *
- * A5: a lista de get_ticket_service_types pode vazar aditivos fora de vigencia mesmo
- * com o filtro date= ativo. Por isso a mensagem orienta conferir start_date/cancel_date
- * do aditivo escolhido, e nao apenas culpar o fluxo do usuario.
- *
- * @param {object} response - resposta de erro da API
- * @param {string|number} ticketNumber
- * @returns {object|null}
- */
-function contractRiderPeriodResponse(response, ticketNumber) {
-  if (!contractRiderErrorIncludes(response, 'is cancelled or no longer valid')) return null;
-
-  return errorResponse(
-    `**❌ Aditivo de contrato cancelado ou fora de vigência**\n\n` +
-    `O aditivo informado em \`contract_rider_id\` não é válido para a data do apontamento no ticket #${ticketNumber}.\n\n` +
-    `**Possíveis causas:**\n` +
-    `• O aditivo foi cancelado (\`cancel_date\` anterior à data do apontamento).\n` +
-    `• A data do apontamento é anterior ao início da vigência do aditivo (\`start_date\`).\n\n` +
-    `**Atenção:** a lista de \`get_ticket_service_types\` pode incluir aditivos fora de vigência ` +
-    `mesmo com o filtro \`date=\` ativo (comportamento da API). Confirme \`start_date\` e \`cancel_date\` ` +
-    `do aditivo escolhido antes de usar \`contract_rider_id\`.`
-  );
-}
-
-/**
- * Detecta o 422 de mesa com valorizacao obrigatoria (attendance/attendance_kind
- * "can't be blank") e devolve mensagem orientada. Null quando o 422 tem outra causa.
- *
- * @param {object} response - resposta de erro da API
- * @param {string|number} ticketNumber
- * @returns {object|null}
- */
-function valorizationRequiredResponse(response, ticketNumber) {
-  if (response.status !== 422) return null;
-
-  const detail = extractApiErrorDetail(response);
-  if (!detail) return null;
-
-  const isBlank = field =>
-    [detail[field]].flat().some(msg => typeof msg === 'string' && msg.includes("can't be blank"));
-
-  if (!isBlank('attendance_kind') && !isBlank('attendance')) return null;
-
-  return errorResponse(
-    `**❌ Esta mesa exige informações de valorização**\n\n` +
-    `A mesa do ticket #${ticketNumber} está configurada com valorização de apontamentos, então ` +
-    `\`attendance\` e \`attendance_kind\` são obrigatórios.\n\n` +
-    `• \`attendance\`: 1 = Externo (presencial), 2 = Remoto, 3 = Interno\n` +
-    `• \`attendance_kind\`: 1 = Avulso (exige \`loose_service_id\`), 2 = Contrato (exige \`contract_rider_id\`)`
-  );
 }
 
 /**
@@ -376,35 +228,14 @@ function appointmentApiErrorResponse(response, ticketNumber) {
 
   if (errorCode === TICKETS_LICENSE_ERROR_CODE) return ticketsLicenseErrorResponse('**❌ Sem licença para apontamentos**', 'o uso de apontamentos');
 
-  const notAllowedError = contractAppointmentNotAllowedResponse(response, ticketNumber);
-  if (notAllowedError) return notAllowedError;
-
-  const periodError = contractRiderPeriodResponse(response, ticketNumber);
-  if (periodError) return periodError;
-
-  const valorizationError = valorizationRequiredResponse(response, ticketNumber);
-  if (valorizationError) return valorizationError;
+  const known422 = knownAppointment422Response(response, ticketNumber);
+  if (known422) return known422;
 
   return apiFailureResponse(
     `**❌ Erro ao criar apontamento no ticket #${ticketNumber}**`,
     response,
     `*Verifique se a mesa permite o tipo de valorização informado e se os IDs de contrato/serviço são válidos para este cliente.*`
   );
-}
-
-// Dica curta por inteiro opcional malformado: valores aceitos ou a tool que lista o ID.
-const INT_FIELD_HINTS = {
-  attendance: 'Informe attendance como número inteiro: 1 (Externo), 2 (Remoto) ou 3 (Interno).',
-  attendance_kind: 'Informe attendance_kind como número inteiro: 1 (Avulso) ou 2 (Contrato).',
-  contract_rider_id: 'Informe contract_rider_id com o ID numérico do aditivo de contrato. Para achar o ID, use get_ticket_service_types (ou informe contract_name).',
-  loose_service_id: 'Informe loose_service_id com o ID numérico do serviço avulso. Para achar o ID, use get_ticket_service_types (ou informe loose_service_name).',
-  shift_id: 'Informe shift_id com o ID numérico do deslocamento. Para achar o ID, use get_ticket_shifts (ou informe shift_name).',
-  shift_owner_ticket_number: 'Informe shift_owner_ticket_number com o número do ticket que já cobrou o deslocamento (só dígitos). Para achar o número, use list_tickets.'
-};
-
-function optionalInt(args, field) {
-  if (args[field] === undefined || args[field] === null) return undefined;
-  return parseIntStrict(args[field], field, { hint: INT_FIELD_HINTS[field] });
 }
 
 async function execute(args, { api }) {
@@ -491,12 +322,7 @@ async function execute(args, { api }) {
   if (resolved.contract && resolved.contract.source === 'name') {
     riderContractId = resolved.contract.contractRider.contract && resolved.contract.contractRider.contract.id;
   } else if (!shift_id && shift_name && contract_rider_id) {
-    const stResponse = await api.fetchTicketServiceTypes(ticket_number, date ? { date } : {});
-    if (!stResponse.error) {
-      const riders = (stResponse.data && stResponse.data.contract_riders) || [];
-      const rider = riders.find(r => r.id === contract_rider_id);
-      if (rider?.contract) riderContractId = rider.contract.id;
-    }
+    riderContractId = await resolveRiderContractId(api, ticket_number, date, contract_rider_id);
   }
 
   if (!shift_id && shift_name) {

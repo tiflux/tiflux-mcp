@@ -1484,6 +1484,27 @@ class TiFluxAPI {
   }
 
   /**
+   * Altera um apontamento de um ticket (edicao parcial: so os campos enviados)
+   * PUT /tickets/{ticket_number}/appointments/{id}
+   */
+  async updateAppointment(ticketNumber, appointmentId, body) {
+    // Transporte puro (BE-003): o slice monta o body; escrita retenta so em 429 (regra geral).
+    const jsonData = JSON.stringify(body);
+
+    const headers = {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(jsonData)
+    };
+
+    return await this.makeRequest(
+      `/tickets/${encodeURIComponent(ticketNumber)}/appointments/${encodeURIComponent(appointmentId)}`,
+      'PUT',
+      jsonData,
+      headers
+    );
+  }
+
+  /**
    * Lista apontamentos de um ticket com paginacao e filtros
    * GET /tickets/{ticket_number}/appointments
    */
