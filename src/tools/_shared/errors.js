@@ -193,6 +193,29 @@ const API_ERROR_HINTS = [
     pattern: /requires at least one 'file' to open a ticket/i,
     hint: 'A mesa exige anexo na abertura: envie ao menos um arquivo em files_base64 no create_ticket.'
   },
+  // Conversao de pre-ticket (create_ticket com pre_ticket_id). Textos confirmados no
+  // api_rails (TicketsController#find_convertible_pre_ticket/apply_pre_ticket_params e
+  // validacao do model na corrida de conversao). `hint` pode ser funcao do match.
+  {
+    pattern: /pre-ticket \d+ not found or you don't have permission/i,
+    hint: 'Pré-ticket não encontrado: confira o ID em list_pre_tickets (pré-tickets já arquivados aparecem com archived: true).'
+  },
+  {
+    pattern: /pre-ticket \d+ already converted into ticket #(\d+)/i,
+    hint: (match) => `O pré-ticket já virou o ticket #${match[1]}: use get_ticket ${match[1]} em vez de converter de novo.`
+  },
+  {
+    pattern: /pre-ticket \d+ is archived/i,
+    hint: 'Pré-ticket arquivado sem ticket: não dá para converter. Abra um ticket novo com create_ticket (title, description, cliente e mesa).'
+  },
+  {
+    pattern: /pre-ticket \d+ attachments are still being processed/i,
+    hint: 'O pré-ticket (vindo de e-mail) ainda está gravando os anexos: tente converter de novo em alguns minutos.'
+  },
+  {
+    pattern: /You do not have permission to convert pre-tickets/i,
+    hint: 'Converter pré-ticket exige a permissão "Gerenciar pré-tickets" no seu usuário: peça a um administrador.'
+  },
   {
     pattern: /Resource group can not be blank/i,
     hint: 'A mesa exige grupo de recurso ou equipamento na abertura: pergunte ao usuário e chame create_ticket de novo com equipment_group_id (grupos em list_equipment_groups) ou equipment_id (equipamentos do cliente em list_equipments).'
@@ -210,7 +233,14 @@ function apiErrorHint(response) {
   const errorText = typeof response?.error === 'string' ? response.error : '';
   const detail = response?.detail && typeof response.detail === 'object' ? JSON.stringify(response.detail) : '';
   const text = `${errorText} ${detail}`;
-  return API_ERROR_HINTS.filter(({ pattern }) => pattern.test(text)).map(({ hint }) => hint).join(' ');
+  return API_ERROR_HINTS
+    .map(({ pattern, hint }) => {
+      const match = text.match(pattern);
+      if (!match) return null;
+      return typeof hint === 'function' ? hint(match) : hint;
+    })
+    .filter(Boolean)
+    .join(' ');
 }
 
 /**

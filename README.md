@@ -364,6 +364,7 @@ As linhas `**Código:**` e `**Mensagem:**` não mudam de formato. Hoje a dica au
 | `This ticket has pre appointment(s), remove or complete them to close` | `list_pre_appointments` e conclua ou remova |
 | `This desk requires at least one 'file' to open a ticket` | anexe um arquivo em `files_base64` no `create_ticket` |
 | `Resource group can not be blank` | a mesa exige grupo de recurso ou equipamento: chame `create_ticket` de novo com `equipment_group_id` (`list_equipment_groups`) ou `equipment_id` (`list_equipments`) |
+| `pre-ticket N ...` / `You do not have permission to convert pre-tickets` (v2.93.0, conversão de pré-ticket no `create_ticket`) | ver a tabela da seção `create_ticket` (ID em `list_pre_tickets`; já convertido → `get_ticket T`; arquivado; anexos em processamento; permissão "Gerenciar pré-tickets") |
 
 A genérica `Can not be blank` não ganha dica (o campo já aparece em `Detalhes:`). Também na v2.72.0: `update_ticket` com `desk_id` inexistente **sem** `stage_id` responde `**Mesa <id> não encontrada**` com `Código`/`Mensagem` + `list_desks` (antes: `**Erro ao buscar estagios da mesa ID N**`, sem `Como resolver`).
 
@@ -430,14 +431,38 @@ Comprehensive ticket information including:
 **New in v2.43.0:** Hierarchy (parent/child tickets), requestor, checklists summary, equipment, SLA sub-fields, priority/desk/client sub-fields, and cleanup of phantom fields (tags, closed_at).
 
 ### create_ticket
-Create a new ticket in Tiflux. **Required:** `title`, `description`, the client (`client_id` or `client_name`) and the desk (`desk_id` or `desk_name`). When creating several tickets, resolve the client and the desk once (`search_client` / `list_desks`) and reuse the IDs.
+Create a new ticket in Tiflux. **Required:** `title`, `description`, the client (`client_id` or `client_name`) and the desk (`desk_id` or `desk_name`) — when converting a pre-ticket (`pre_ticket_id`, below) only `title` and `description` become optional (they come from the pre-ticket); `client_id` and the desk stay required. When creating several tickets, resolve the client and the desk once (`search_client` / `list_desks`) and reuse the IDs.
+
+**Convert a pre-ticket into a ticket (new in v2.93.0) — always 2 steps, in this order:** 1) call `list_pre_tickets` and, in the pre-ticket's row (`ID` column), take the `client_id` from the `Cliente` column (`Name (#id)`); if the column shows `—`, ask the user for the client and use `search_client`. 2) call `create_ticket` with `pre_ticket_id` + that `client_id` + the desk. Never call `create_ticket` with `pre_ticket_id` and no `client_id`. Do not resend title or description: they come from the pre-ticket. What the API inherits from the pre-ticket when the request does not send it:
+- title, description, client, followers (the requestor's e-mail is removed from the inherited followers), attachments (body images included) and the parent ticket;
+- the requestor block (`requestor_id`, `requestor_name`, `requestor_email`, `requestor_telephone`, `requestor_ramal`) only when **no** requestor field is sent — sending any of them replaces the whole block; an inherited extension outside the ticket rule (integer, up to 10 digits) is dropped;
+- the equipment only when the client did not change and no equipment field is sent.
+
+A `client_id` different from the pre-ticket's changes the client and drops the inherited `requestor_id` and equipment (sending the pre-ticket's own `client_id` is not a change). Whatever the request sends wins over the pre-ticket. The ticket keeps the pre-ticket's creation date (`Criado em` and the SLA count from it). After the ticket is created the pre-ticket is **archived**, and its answers reach the ticket a few seconds later (asynchronous). Requires the "Gerenciar pré-tickets" permission. In SDK mode, `TIFLUX_DEFAULT_CLIENT_ID` is **not** applied when `pre_ticket_id` is sent (it would change the client and drop the inherited requestor and equipment).
+
+```json
+{ "pre_ticket_id": 812, "client_id": 724, "desk_name": "Suporte" }
+```
+
+The success message gets a line after `**Criado em:**`: `**Convertido do pré-ticket:** #812 (arquivado; anexos copiados; respostas migram em instantes)`. Conversion errors keep `**Código:**`/`**Mensagem:**` and add `**Como resolver:**`:
+
+| API message (`pre_ticket_id`) | Hint |
+|---|---|
+| `pre-ticket N not found or you don't have permission to access it` (422) | check the ID in `list_pre_tickets` |
+| `pre-ticket N already converted into ticket #T` (422) | the pre-ticket already became ticket #T: use `get_ticket T` |
+| `pre-ticket N is archived` (422) | archived without a ticket: it cannot be converted |
+| `pre-ticket N attachments are still being processed` (422) | e-mail pre-ticket still saving attachments: try again in a few minutes |
+| `You do not have permission to convert pre-tickets` (403) | requires the "Gerenciar pré-tickets" permission |
+
+A `pre_ticket_id` that is not a positive integer is refused before calling the API (hint: `list_pre_tickets`). Without `pre_ticket_id`, a missing `title`/`description`/client returns the same validation message as before (`title`/`description` left the schema's `required` list so the conversion can omit them).
 
 **Fields the desk may require (new in v2.89.0):** priority **or** catalog item, plus requestor data (name, email, phone, extension), a resource group/equipment or an attachment. If the API rejects the ticket for a required field, ask the user for what is missing (all at once, if the desk's other requirements are known from `get_desk`) and call again with the field: `requestor_ramal` (e.g. `"2041"`), `equipment_group_id` or `equipment_id` (e.g. `15`), `priority_id`, `services_catalogs_item_id`, `requestor_telephone`, `files_base64`. The MCP does not pre-check: the API error comes back as usual (`Código:` / `Mensagem:`).
 
 **Parameters:**
-- `title` (string, required): Ticket title
-- `description` (string, required): Ticket description. Accepts Markdown (bold, lists, headings, code) — the MCP automatically converts it to HTML before sending to the API.
-- `client_id` (number, **required: `client_id` or `client_name`**): Client (company) ID. Use `search_client` to find it.
+- `pre_ticket_id` (number, optional — **new in v2.93.0**): ID of the pre-ticket to convert (from `list_pre_tickets`). See "Convert a pre-ticket" above.
+- `title` (string, required unless `pre_ticket_id`): Ticket title. With `pre_ticket_id` it comes from the pre-ticket (do not resend).
+- `description` (string, required unless `pre_ticket_id`): Ticket description. With `pre_ticket_id` it comes from the pre-ticket (do not resend). Accepts Markdown (bold, lists, headings, code) — the MCP automatically converts it to HTML before sending to the API.
+- `client_id` (number, **required: `client_id` or `client_name`**, also with `pre_ticket_id`): Client (company) ID. Use `search_client` to find it. With `pre_ticket_id`, call `list_pre_tickets` first and send the `client_id` from the pre-ticket's `Cliente` column.
 - `client_name` (string, **required: `client_id` or `client_name`**): Client (company) name for automatic search. Use only when the user says "client" or "company" explicitly; for a person, use `requestor_name`.
 - `desk_id` (number, **required: `desk_id` or `desk_name`**): Desk ID. Use `list_desks` to find it.
 - `desk_name` (string, **required: `desk_id` or `desk_name`**): Desk/team name for automatic search. Accepts partial names — e.g. `"cansados"` resolves to `"Dev - Cansados"` (see Smart Name Resolution). **Prefer this when the user references a name without qualifying the entity.**
@@ -4480,15 +4505,22 @@ List pre-tickets of the organization. Pre-tickets are service requests in a pre-
 | `client_id` | number | no | — | Filter by client ID. Example: `724` |
 | `created_after` | string | no | — | Return pre-tickets created on or after this date (YYYY-MM-DD). Example: `"2026-07-01"` |
 | `created_before` | string | no | — | Return pre-tickets created on or before this date (YYYY-MM-DD). Example: `"2026-07-31"` |
-| `include_description` | boolean | no | false | If `true`, includes the `description` field in the response (omitted by default to reduce payload) |
+| `include_description` | boolean | no | false | If `true`, adds a `Descrição` column with the text cut at 300 characters (omitted by default to reduce the response) |
+| `pre_tickets_box_id` | number | no | — | **New in v2.93.0.** Filter by pre-ticket box. There is no box listing: the ID comes from the `Caixa` column. Example: `3` |
+| `requestor_email` | string | no | — | **New in v2.93.0.** Filter by requestor e-mail (exact match, case-insensitive). Example: `"joao@acme.com"` |
+| `title` | string | no | — | **New in v2.93.0.** Filter by part of the title (contains, case-insensitive). Only the title: the API does not filter by description (to search the text, list with `include_description` and read the `Descrição` column). Example: `"impressora"` |
 | `limit` | number | no | 20 | Results per page (max: 200) |
 | `offset` | number | no | 1 | Page number |
 
-**Returns:** Markdown table `ID | Título | Cliente | Solicitante | Criado em` with pagination footer. When the pre-ticket is linked to a registered requestor, the Solicitante column shows `Name (#requestor_id)` — use the id with `get_requestor`. Empty list returns a message with guidance. **Fixed in v2.50.1:** `Criado em` now shows the Brasília-time date — previously used the host process's timezone.
+**Returns:** Markdown table `ID | Título | Cliente | Solicitante | Criado em | Caixa` (plus `Descrição` with `include_description`) with pagination footer. **Since v2.93.0** `Cliente` shows `Name (#client_id)` — the `client_id` to send to `create_ticket` with `pre_ticket_id` — and the new `Caixa` column shows `Name (#box_id)` (`—` without a box). The table is capped at the response budget (~40k characters): when a page does not fit, it is cut at a whole row with a continuation line (`offset`/`limit`). The API no longer lists pre-tickets of the client authorization flow, so counts can be lower than before. **To convert a pre-ticket into a ticket**, find its row here, take the `client_id` from the `Cliente` column and call `create_ticket` with `pre_ticket_id` + that `client_id` + the desk (`client_id` is required). When the pre-ticket is linked to a registered requestor, the Solicitante column shows `Name (#requestor_id)` — use the id with `get_requestor`. Empty list returns a message with guidance. **Fixed in v2.50.1:** `Criado em` now shows the Brasília-time date — previously used the host process's timezone.
 
 **Example:**
 ```json
 { "client_id": 724, "created_after": "2026-07-01", "limit": 50 }
+```
+
+```json
+{ "pre_tickets_box_id": 3, "title": "impressora" }
 ```
 
 ---
@@ -5525,7 +5557,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 
 - `GET /tickets` - List tickets (filters incl. `search`, `update_start_datetime`/`update_end_datetime`, `sla_expiring_before`, `group_by` — by period, desk, responsible, stage, client, status and period × responsible; each item carries `sla_info` with the SLA deadlines; also read in pages of 200, up to 10, by the catalog, SLA and requestor `group_by` of `list_tickets`)
 - `GET /tickets/{id}` - Retrieve ticket details (`get_ticket` also calls `GET /users/{created_by_id}` for the `Criado por` name; falls back to the ID; also read by `get_tickets_conversations` for each ticket of the batch, v2.89.0)
-- `POST /tickets` - Create new tickets (supports multipart with file attachments via `files_base64`; `requestor_id` body field links existing requestor; `requestor_ramal`, `equipment_id` and `equipment_group_id` sent by `create_ticket` since v2.89.0)
+- `POST /tickets` - Create new tickets (supports multipart with file attachments via `files_base64`; `requestor_id` body field links existing requestor; `requestor_ramal`, `equipment_id` and `equipment_group_id` sent by `create_ticket` since v2.89.0; `pre_ticket_id` converts a pre-ticket since v2.93.0 — not yet in the public Swagger as of 2026-12-15, live in production)
 - `PUT /tickets/{id}` - Update existing tickets (supports `requestor_id` to change the ticket's requestor; `followers` replaces the full list; `stopped`/`stop_answer` pause or resume the SLA; `ticket_reference_number` sets the parent ticket; `client_id` is never sent — the API rejects it)
 - `PUT /tickets/{id}/entities` - Update ticket custom fields (`200`, or `207` with `error_code` 20701 and one error per rejected item — shown as a partial update)
 - `PUT /tickets/{ticket_number}/cancel` - Cancel specific ticket
@@ -5680,7 +5712,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /equipments/{id}/softwares` - List installed software on a resource (`list_equipment_softwares`). No pagination params — endpoint returns all at once.
 - `GET /equipment-groups` - List equipment groups with optional `client_id` filter (`list_equipment_groups`). Paginated with `X-Total-Items`.
 - `GET /equipment-types` - List equipment types with optional `name` filter (partial, case-insensitive) (`list_equipment_types`). Paginated with `X-Total-Items`.
-- `GET /pre-tickets` - List pre-tickets (service requests in pre-triage) with optional filters (`list_pre_tickets`). Supports `archived`, `client_id`, `created_after`, `created_before`, `include_description`, pagination. Header `X-Total-Items` for total count. Requires Tickets license + "Gerenciar pré-tickets" permission.
+- `GET /pre-tickets` - List pre-tickets (service requests in pre-triage) with optional filters (`list_pre_tickets`). Supports `archived`, `client_id`, `created_after`, `created_before`, `include_description`, pagination and, since v2.93.0, `pre_tickets_box_id`, `requestor_email`, `title` (response with `pre_tickets_box {id,name}`; filters and field not yet in the public Swagger as of 2026-12-15, live in production). Header `X-Total-Items` for total count. Requires Tickets license + "Gerenciar pré-tickets" permission.
 - `POST /pre-tickets` - Create a new pre-ticket (`create_pre_ticket`). `multipart/form-data`. Required: `title`, `description`, `requestor_name`, `requestor_telephone`. Optional: `requestor_email` (required only when the organization enforces e-mail on requestor registration), `requestor_id`, `requestor_ramal`, `requestor_country`, `client_id`, `files[]` (max 10, 25MB each).
 - `GET /integrations` - List the account's integrations (`list_integrations`); filters `active`, `_type`, `offset`, `limit`; X-Total-Items
 - `GET /recurrent-activities` - List scheduled activities (`list_recurrent_activities`); filters `active`, `desk_id`, `client_id`, `search`, `offset`, `limit`; X-Total-Items

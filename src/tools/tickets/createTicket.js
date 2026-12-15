@@ -18,11 +18,17 @@
  * Se encontrar 1 match, envia requestor_id e suprime requestor_name (evita solicitante fantasma).
  * Se 0 matches, mantém comportamento anterior (envia requestor_name cru).
  * Se N matches, retorna lista para desambiguacao.
+ *
+ * Conversao de pre-ticket (pre_ticket_id): a API herda do pre-ticket o que a request
+ * nao trouxer (titulo, descricao, cliente, solicitante, seguidores, equipamento,
+ * anexos) e arquiva o pre-ticket. Por isso, com pre_ticket_id, title/description/
+ * cliente deixam de ser obrigatorios aqui (so a mesa segue) e o default de cliente
+ * do env NAO e aplicado: trocaria o cliente e descartaria solicitante e equipamento.
  */
 
 const { textResponse } = require('../_shared/response');
 const { errorResponse, toolErrorResponse, apiFailureResponse } = require('../_shared/errors');
-const { ValidationError } = require('../_shared/validators');
+const { ValidationError, parseIntStrict } = require('../_shared/validators');
 const { resolveDeskName } = require('../_shared/deskResolver');
 const { resolveClientName } = require('../_shared/clientResolver');
 const { resolveRequestorName, resolveRequestorEmail } = require('../_shared/requestorResolver');
@@ -37,19 +43,22 @@ const schema = {
   name: 'create_ticket',
   description: `Criar um novo ticket no TiFlux. Mesa primeiro: nome sem qualificar = desk_name; client_name so se o usuario disser "cliente"/"empresa"; pessoa que abre o ticket = requestor_name/requestor_email.
 
-**Obrigatorios:** title, description, cliente (client_id ou client_name) e mesa (desk_id ou desk_name). Antes de criar em lote, resolva cliente e mesa uma vez (search_client/list_desks) e repita os IDs.
+**Obrigatorios:** title, description, cliente (client_id ou client_name) e mesa (desk_id ou desk_name). Na conversao de pre-ticket, so title e description saem (vem do pre-ticket); client_id e mesa continuam obrigatorios. Antes de criar em lote, resolva cliente e mesa uma vez (search_client/list_desks) e repita os IDs.
 
 **Campos que a mesa pode exigir:** prioridade OU item de catalogo, e dados do solicitante (nome, e-mail, telefone, ramal), grupo de recurso/equipamento ou anexo. Se a API recusar por campo obrigatorio, peca ao usuario o que falta (de uma vez, se souber os demais pela mesa em get_desk) e chame de novo com o campo: requestor_ramal (ex: "2041"), equipment_group_id ou equipment_id (ex: 15), priority_id, services_catalogs_item_id, requestor_telephone, files_base64.
 
 **Solicitante:** o vinculo canonico e o requestor_id. O MCP resolve requestor_email e requestor_name para requestor_id quando o cadastro existe — prioridade: requestor_id > requestor_email > requestor_name; mais de um match → lista para desambiguacao.
 
-**Campos obrigatorios do solicitante** (ex: telephone, ramal) vem da configuracao da mesa, nao do cadastro de solicitante.`,
+**Campos obrigatorios do solicitante** (ex: telephone, ramal) vem da configuracao da mesa, nao do cadastro de solicitante.
+
+**Converter pre-ticket (sempre 2 passos, nesta ordem):** 1) chame list_pre_tickets e, na linha do pre-ticket (coluna ID), pegue o client_id da coluna Cliente "Nome (#id)"; se a coluna estiver "—", pergunte o cliente ao usuario e use search_client. 2) chame create_ticket com pre_ticket_id + esse client_id + a mesa. Nunca chame create_ticket com pre_ticket_id sem client_id. Nao reenvie titulo nem descricao: vem do pre-ticket. O que voce enviar substitui o do pre-ticket.`,
   inputSchema: {
     type: 'object',
     properties: {
-      title: { type: 'string', description: 'Título do ticket' },
-      description: { type: 'string', description: 'Descrição do ticket. Aceita Markdown (negrito, listas, cabeçalhos, código) — o MCP converte automaticamente para HTML antes de enviar à API.' },
-      client_id: { type: 'number', description: 'ID do cliente/empresa. Obrigatório: informe client_id ou client_name. Para achar o ID, use search_client.' },
+      pre_ticket_id: { type: 'number', description: 'ID do pré-ticket a converter em ticket (coluna ID de list_pre_tickets). Mande sempre junto o client_id do pré-ticket (coluna Cliente de list_pre_tickets). O que você não enviar vem do pré-ticket: título, descrição, seguidores, anexos e o bloco do solicitante (nome, e-mail, telefone, ramal, ID) — mandar qualquer campo de solicitante substitui o bloco inteiro. client_id diferente do pré-ticket troca o cliente e descarta o requestor_id e o equipamento herdados (nome, e-mail, telefone e ramal do solicitante continuam). O ticket fica com a data de criação do pré-ticket (o SLA conta dela). Depois de criar, o pré-ticket fica arquivado e as respostas dele chegam ao ticket em instantes. Exige a permissão "Gerenciar pré-tickets".' },
+      title: { type: 'string', description: 'Título do ticket. Obrigatório, salvo com pre_ticket_id (aí vem do pré-ticket; não reenvie).' },
+      description: { type: 'string', description: 'Descrição do ticket. Obrigatória, salvo com pre_ticket_id (aí vem do pré-ticket; não reenvie). Aceita Markdown (negrito, listas, cabeçalhos, código) — o MCP converte automaticamente para HTML antes de enviar à API.' },
+      client_id: { type: 'number', description: 'ID do cliente/empresa. Obrigatório: informe client_id ou client_name. Para achar o ID, use search_client. Com pre_ticket_id também é obrigatório: chame list_pre_tickets antes e mande o client_id da coluna Cliente da linha do pré-ticket.' },
       client_name: { type: 'string', description: 'Nome do cliente (empresa contratante) para busca automática. Obrigatório: informe client_id ou client_name. Use apenas quando o usuário disser "cliente"/"empresa"; para pessoa, requestor_name.' },
       desk_id: { type: 'number', description: 'ID da mesa. Obrigatório: informe desk_id ou desk_name. Use list_desks.' },
       desk_name: { type: 'string', description: 'Nome da mesa/equipe para busca automática. Obrigatório: informe desk_id ou desk_name. Aceita nomes parciais (ex: "cansados" resolve para "Dev - Cansados"). Prefira este campo quando o usuário der um nome sem qualificar a entidade.' },
@@ -72,7 +81,7 @@ const schema = {
         'Lista de arquivos em formato base64 para anexar ao ticket (máximo 10 arquivos de 25MB cada). Arquivos .svg não são aceitos pelo TiFlux (recusados antes do envio).'
       )
     },
-    required: ['title', 'description']
+    required: []
   }
 };
 
@@ -99,10 +108,25 @@ async function execute(args, { api }) {
     responsible_name,
     followers,
     parent_ticket_number,
+    pre_ticket_id,
     files_base64 = []
   } = args;
 
-  if (!title || !description) {
+  let parsedPreTicketId;
+  if (pre_ticket_id != null && pre_ticket_id !== '') {
+    const preTicketHint = 'Use o ID da coluna ID de list_pre_tickets (inteiro positivo, ex: 812).';
+    try {
+      parsedPreTicketId = parseIntStrict(pre_ticket_id, 'pre_ticket_id', { hint: preTicketHint });
+    } catch (error) {
+      return toolErrorResponse('Erro ao criar ticket', error);
+    }
+    if (parsedPreTicketId <= 0) {
+      return toolErrorResponse('Erro ao criar ticket', new ValidationError('pre_ticket_id deve ser um número inteiro positivo', { hint: preTicketHint }));
+    }
+  }
+  const converting = parsedPreTicketId !== undefined;
+
+  if (!converting && (!title || !description)) {
     return toolErrorResponse('Erro ao criar ticket', new ValidationError('title e description são obrigatórios', {
       hint: 'Informe title (resumo curto) e description (texto do ticket, aceita Markdown).'
     }));
@@ -143,7 +167,8 @@ async function execute(args, { api }) {
     // Cliente e mesa sao obrigatorios (POST /tickets). Presenca validada antes de
     // qualquer resolucao por nome, para o agente receber a correcao sem gastar chamadas.
     // O default por env so existe no modo SDK (ver cabecalho).
-    if (!client_id && !client_name && !process.env.TIFLUX_DEFAULT_CLIENT_ID) {
+    // Na conversao, o cliente vem do pre-ticket (a API herda).
+    if (!converting && !client_id && !client_name && !process.env.TIFLUX_DEFAULT_CLIENT_ID) {
       throw new ValidationError('Falta o cliente (empresa) do ticket.', {
         hint: 'Informe client_id ou client_name. Para descobrir o ID, chame search_client com parte do nome.'
       });
@@ -155,7 +180,7 @@ async function execute(args, { api }) {
     }
 
     // Converter Markdown → HTML antes de enviar à API v2 (idempotente para HTML já presente)
-    const descriptionHtml = markdownToHtml(description);
+    const descriptionHtml = description ? markdownToHtml(description) : undefined;
 
     let finalClientId = client_id;
 
@@ -198,7 +223,8 @@ async function execute(args, { api }) {
 
     // client_id (explicito, resolvido por nome, ou default de env) habilita o fallback
     // escopado GET /clients/{id}/requestors quando o /requestors global da 403.
-    const requestorClientId = finalClientId || process.env.TIFLUX_DEFAULT_CLIENT_ID;
+    // Na conversao o default de env nao entra (o cliente e o do pre-ticket).
+    const requestorClientId = finalClientId || (converting ? undefined : process.env.TIFLUX_DEFAULT_CLIENT_ID);
 
     if (requestor_email && !requestor_id) {
       // Branch de e-mail (prioridade sobre nome): tenta resolver o email -> requestor_id.
@@ -228,7 +254,9 @@ async function execute(args, { api }) {
     }
 
     // Usar valores padrao das variaveis de ambiente se nao informados
-    finalClientId = finalClientId || process.env.TIFLUX_DEFAULT_CLIENT_ID;
+    // Conversao: sem default de cliente — trocaria o cliente do pre-ticket e
+    // descartaria solicitante e equipamento herdados.
+    if (!converting) finalClientId = finalClientId || process.env.TIFLUX_DEFAULT_CLIENT_ID;
     finalDeskId = finalDeskId || process.env.TIFLUX_DEFAULT_DESK_ID;
     // H28: prioridade e item de catalogo sao escopados por mesa — os defaults do env
     // so valem quando a mesa final e a TIFLUX_DEFAULT_DESK_ID (senao a API recusaria
@@ -291,7 +319,7 @@ async function execute(args, { api }) {
     const response = await api.createTicket({
       title,
       description: descriptionHtml,
-      client_id: parseInt(finalClientId),
+      client_id: finalClientId ? parseInt(finalClientId) : undefined,
       desk_id: parseInt(finalDeskId),
       priority_id: finalPriorityId ? parseInt(finalPriorityId) : undefined,
       services_catalogs_item_id: finalCatalogItemId ? parseInt(finalCatalogItemId) : undefined,
@@ -306,6 +334,7 @@ async function execute(args, { api }) {
       responsible_id: finalResponsibleId ? parseInt(finalResponsibleId) : undefined,
       followers,
       parent_ticket_number: parsedParentTicketNumber,
+      pre_ticket_id: parsedPreTicketId,
       files: files_base64.length > 0 ? files_base64 : undefined
     });
 
@@ -321,6 +350,10 @@ async function execute(args, { api }) {
       ? `**Ticket Pai:** #${parsedParentTicketNumber}\n`
       : '';
 
+    const preTicketLine = converting
+      ? `**Convertido do pré-ticket:** #${parsedPreTicketId} (arquivado; anexos copiados; respostas migram em instantes; data de criação e SLA contam do pré-ticket)\n`
+      : '';
+
     const filesLine = files_base64.length > 0
       ? `**Arquivos anexados:** ${files_base64.length} arquivo(s)\n`
       : '';
@@ -329,11 +362,12 @@ async function execute(args, { api }) {
       `**✅ Ticket #${ticket.ticket_number} criado com sucesso!**\n\n` +
       `**Número:** #${ticket.ticket_number}\n` +
       `**Título:** ${ticket.title}\n` +
-      `**Cliente:** ${ticket.client.name}\n` +
+      `**Cliente:** ${ticket.client?.name || 'N/A'}\n` +
       `**Mesa:** ${ticket.desk.display_name}\n` +
       `**Status:** ${ticket.status.name}\n` +
       `**Prioridade:** ${ticket.priority?.name || 'N/A'}\n` +
       `**Criado em:** ${dateTime(ticket.created_at)}\n` +
+      preTicketLine +
       parentLine +
       filesLine +
       `\n**URL Externa:** ${ticket.url_external_path}\n` +

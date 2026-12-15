@@ -382,7 +382,8 @@ class TiFluxAPI {
       equipment_group_id: 'equipment_group_id',
       responsible_id: 'responsible_id',
       followers: 'followers',
-      parent_ticket_number: 'ticket_reference_number'
+      parent_ticket_number: 'ticket_reference_number',
+      pre_ticket_id: 'pre_ticket_id'
     };
 
     const fields = [];
@@ -3346,7 +3347,7 @@ class TiFluxAPI {
    * GET /pre-tickets
    *
    * Filtros opcionais: archived (bool), client_id, created_after, created_before,
-   * include_description (bool) + paginação offset/limit (default 20, max 200).
+   * include_description (bool), pre_tickets_box_id, requestor_email, title + paginação offset/limit (default 20, max 200).
    * Anexa response.total via header X-Total-Items.
    *
    * @param {object} filters
@@ -3360,11 +3361,12 @@ class TiFluxAPI {
     params.append('limit', limit);
     params.append('offset', offset);
 
-    if (filters.archived != null) params.append('archived', filters.archived ? 'true' : 'false');
-    if (filters.client_id != null) params.append('client_id', filters.client_id);
-    if (filters.created_after != null) params.append('created_after', filters.created_after);
-    if (filters.created_before != null) params.append('created_before', filters.created_before);
-    if (filters.include_description != null) params.append('include_description', filters.include_description ? 'true' : 'false');
+    for (const key of ['archived', 'include_description']) {
+      if (filters[key] != null) params.append(key, filters[key] ? 'true' : 'false');
+    }
+    for (const key of ['client_id', 'created_after', 'created_before', 'pre_tickets_box_id', 'requestor_email', 'title']) {
+      if (filters[key] != null) params.append(key, filters[key]);
+    }
 
     const response = await this.makeRequest(`/pre-tickets?${params.toString()}`);
 
