@@ -8,12 +8,13 @@
  */
 
 const { textResponse } = require('../_shared/response');
-const { errorResponse, toolErrorResponse, withValidationResponse, apiFailureResponse, extractApiErrorCode, formatApiErrorDetail, TICKETS_LICENSE_ERROR_CODE, ticketsLicenseErrorResponse } = require('../_shared/errors');
+const { errorResponse, toolErrorResponse, withValidationResponse, apiFailureResponse, extractApiErrorCode, formatApiErrorDetail, extractApiErrorDetail, TICKETS_LICENSE_ERROR_CODE, ticketsLicenseErrorResponse } = require('../_shared/errors');
 const { pagination, currencyBRL, renderWithinBudget } = require('../_shared/format');
 const { escapeCell } = require('../_shared/markdown');
 const { ValidationError, ISO_DATE_PATTERN, isRealDate } = require('../_shared/validators');
 
-const MAX_CLIENT_IDS = 15;
+// Igual ao tamanho da página: uma chamada traz todos os clientes pedidos (a API não tem teto e o filtro não muda o custo).
+const MAX_CLIENT_IDS = 50;
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 50;
 const SORTS = ['risk', 'revenue_per_hour', 'hours', 'csat'];
@@ -70,6 +71,10 @@ const schema = {
 **Ordenação (sort):** risk (padrão, pior primeiro), revenue_per_hour (menor receita por hora primeiro, para "quem dá mais trabalho para o que paga"), hours (mais horas primeiro), csat (pior avaliação primeiro).
 
 **compare=true:** inclui a tendência contra o período anterior de mesma duração (coluna "Tendência": piorou, melhorou, igual), para "quem piorou". A tendência compara só os sinais com histórico (CSAT e receita por hora) nos dois períodos. **"Piorou" é só a coluna Tendência:** nunca compare a Faixa atual com a faixa anterior, porque a atual inclui SLA e consumo, que não têm histórico.
+
+**Mais de 50 clientes:** a página traz no máximo 50. Se a resposta tiver a linha "Mais clientes", diga "X de N" ao usuário e ofereça a próxima página (offset 2, 3...). Para listar todos os vermelhos, use sort risk e siga as páginas até aparecer o primeiro amarelo.
+
+**Lista de clientes (nomes colados):** ache o ID de cada um com search_client e passe todos em client_ids numa chamada só (até ${MAX_CLIENT_IDS}). Cliente que o seu usuário não enxerga fica fora do relatório, com o aviso "Fora do relatório"; os demais vêm normalmente.
 
 **Permissão:** requer "Relatórios administrativos" e Licença Tickets. Usuário que não é administrador vê só os clientes que já enxerga no sistema.`,
   inputSchema: {
@@ -130,12 +135,14 @@ function validateDate(args, field) {
 
 function parseClientIds(value) {
   if (value === undefined || value === null || value === '') return undefined;
-  const ids = [...new Set(String(value).split(',').map(s => s.trim()).filter(Boolean))];
-  if (ids.some(id => !/^\d+$/.test(id) || Number(id) <= 0)) {
+  const raw = String(value).split(',').map(s => s.trim()).filter(Boolean);
+  if (raw.some(id => !/^\d+$/.test(id) || Number(id) <= 0)) {
     throw new ValidationError('client_ids deve ser uma lista de IDs inteiros positivos separados por vírgula', {
       hint: 'Exemplo: "12,58". Use search_client para achar o ID do cliente.'
     });
   }
+  // Normaliza ("007" → "7"): a API faz `to_i` e devolve os IDs negados sem zero à esquerda.
+  const ids = [...new Set(raw.map(id => String(Number(id))))];
   if (ids.length > MAX_CLIENT_IDS) {
     throw new ValidationError(`client_ids aceita no máximo ${MAX_CLIENT_IDS} clientes por chamada`, {
       hint: `Divida a consulta em lotes de até ${MAX_CLIENT_IDS} clientes, ou omita client_ids para ver a carteira inteira paginada.`
@@ -289,12 +296,39 @@ function criteriaLine(rawCriteria) {
   return `**Critérios:** ${parts.join(' · ')}\n`;
 }
 
-function headerText(data) {
+// Linha "Mais clientes" (só com página seguinte, mesma conta do `hasMore`): a linha compacta de paginação sozinha
+// não fazia o modelo dizer "50 de N" nem oferecer o resto. Os vermelhos da página podem passar de `totals.red`
+// (o consumo entra só na página), e aí o trecho de vermelhos sai.
+function moreClientsLine(data, clients) {
+  const page = isPlainObject(data.pagination) ? data.pagination : {};
+  const totals = isPlainObject(data.totals) ? data.totals : {};
+  const total = Number(isNumber(page.total) ? page.total : totals.clients);
+  if (!Number.isFinite(total) || clients.length === 0) return '';
+  const offset = isNumber(page.offset) && Number(page.offset) >= 1 ? Number(page.offset) : 1;
+  const limit = isNumber(page.limit) && Number(page.limit) >= 1 ? Number(page.limit) : DEFAULT_LIMIT;
+  if (total <= (offset - 1) * limit + clients.length) return '';
+  let line = `**Mais clientes:** esta página mostra ${clients.length} de ${total}. ` +
+    `Diga isso ao usuário e ofereça a próxima página (chame de novo com offset: ${offset + 1} e os mesmos filtros).`;
+  const pageRed = clients.filter(item => isPlainObject(item) && item.band === 'red').length;
+  if (isNumber(totals.red) && Number(totals.red) > pageRed) {
+    line += ` Vermelhos: ${pageRed} nesta página de ${Number(totals.red)} na carteira; os demais vêm nas próximas páginas.`;
+  }
+  return `${line}\n`;
+}
+
+function excludedLine(excludedClientIds) {
+  if (!excludedClientIds || excludedClientIds.length === 0) return '';
+  return `⚠️ **Fora do relatório:** clientes ${excludedClientIds.join(', ')} (o seu usuário não enxerga esses clientes no TiFlux, ou os IDs não existem). Os demais estão abaixo.\n\n`;
+}
+
+function headerText(data, clients = [], excludedClientIds = []) {
   const period = data.period || {};
   const totals = data.totals || {};
   const range = p => (p.start_date || p.end_date ? `${cell(p.start_date, '?')} a ${cell(p.end_date, '?')}` : 'período não informado');
   let text = `## Saúde da carteira · ${range(period)}\n\n`;
+  text += excludedLine(excludedClientIds);
   text += `**Clientes:** ${count(totals.clients)} · vermelho ${count(totals.red)} · amarelo ${count(totals.yellow)} · verde ${count(totals.green)}\n`;
+  text += moreClientsLine(data, clients);
   if (data.previous_period) {
     const worsened = isNumber(totals.worsened) ? ` · pioraram ${count(totals.worsened)} na carteira inteira` : '';
     text += `**Comparação:** faixa anterior de ${range(data.previous_period)} (tendência só com CSAT e receita/h)${worsened}\n`;
@@ -313,10 +347,10 @@ function notesText(data) {
   return text;
 }
 
-function formatClientsHealth(data) {
+function formatClientsHealth(data, { excludedClientIds = [] } = {}) {
   const clients = Array.isArray(data.clients) ? data.clients : [];
   const compare = Boolean(data.previous_period);
-  const head = headerText(data);
+  const head = headerText(data, clients, excludedClientIds);
   const tail = `\n${criteriaLine(data.criteria)}${notesText(data)}`;
 
   if (clients.length === 0) {
@@ -340,6 +374,42 @@ function formatClientsHealth(data) {
   });
 }
 
+// IDs negados no 403/40302 (`detail.client_ids: ["Found not permitted clients: [3, 5]", ...]`). Sem padrão → [].
+function notPermittedClientIds(response) {
+  const detail = extractApiErrorDetail(response);
+  const messages = isPlainObject(detail) ? [detail.client_ids].flat() : [];
+  for (const message of messages) {
+    const match = typeof message === 'string' ? /Found not permitted clients:\s*\[([\d,\s]*)\]/i.exec(message) : null;
+    if (match) return match[1].split(',').map(id => id.trim()).filter(id => /^\d+$/.test(id));
+  }
+  return [];
+}
+
+// Um cliente fora da carteira derruba a chamada inteira (403/40302). Com client_ids e IDs negados extraíveis,
+// refaz UMA vez só com os permitidos (GET, só leitura); a 2ª resposta com erro sai pelo `healthApiError` normal.
+// Só conta como negado o ID que foi pedido; se nenhum pedido sair da lista, a 2ª chamada seria idêntica e não é feita.
+async function retryWithoutDenied(api, filters, response, logger) {
+  if (!filters.client_ids || extractApiErrorCode(response) !== 40302) return null;
+  const requested = filters.client_ids.split(',');
+  const denied = notPermittedClientIds(response).map(id => String(Number(id))).filter(id => requested.includes(id));
+  if (denied.length === 0) return null;
+  const allowed = requested.filter(id => !denied.includes(id));
+  if (allowed.length === 0) return null;
+  if (logger && typeof logger.info === 'function') {
+    logger.info('get_clients_health_report: 40302, nova tentativa sem os clientes negados', { requested: requested.length, denied: denied.length });
+  }
+  const retry = await api.getClientsHealthReport({ ...filters, client_ids: allowed.join(',') });
+  return { response: retry, excludedClientIds: denied };
+}
+
+// 2ª chamada também falhou: o erro dela não cita os clientes já negados na 1ª, então a nota vai no fim.
+function withExcludedNote(result, excludedClientIds) {
+  const note = `\n\n*Antes desta falha, a 1ª chamada já tinha recusado os clientes ${excludedClientIds.join(', ')} ` +
+    '(o seu usuário não enxerga esses clientes no TiFlux, ou os IDs não existem); esta foi a nova tentativa sem eles.*';
+  const [first, ...rest] = result.content;
+  return { ...result, content: [{ ...first, text: `${first.text}${note}` }, ...rest] };
+}
+
 function healthApiError(response) {
   const errorCode = extractApiErrorCode(response);
   if (errorCode === 40301) {
@@ -348,8 +418,11 @@ function healthApiError(response) {
   }
   if (errorCode === TICKETS_LICENSE_ERROR_CODE) return ticketsLicenseErrorResponse('**❌ Licença Tickets necessária**', 'o relatório de saúde dos clientes');
   if (errorCode === 40302) {
+    const denied = notPermittedClientIds(response);
+    const which = denied.length ? `os clientes ${denied.join(', ')} informados` : 'algum dos clientes informados';
     return apiFailureResponse('**❌ Acesso negado a algum cliente informado**', response,
-      `${formatApiErrorDetail(response)}*Use em client_ids só clientes que o seu usuário enxerga (search_client), ou omita o filtro.*`);
+      `${formatApiErrorDetail(response)}*O seu usuário não enxerga ${which} (ou o ID não existe no TiFlux). Isso não significa falta de acesso aos clientes em geral: ` +
+      'peça a saúde da carteira sem client_ids ou com os clientes da sua carteira (search_client).*');
   }
   if (response.status === 422 || errorCode === 42201) {
     return apiFailureResponse('**❌ Parâmetros recusados pela API**', response,
@@ -411,15 +484,21 @@ async function execute(args, { api, logger }) {
   const filters = buildFilters(args);
 
   try {
-    const response = await api.getClientsHealthReport(filters);
-    if (response.error) return healthApiError(response);
+    let response = await api.getClientsHealthReport(filters);
+    let excludedClientIds = [];
+    if (response.error) {
+      const retried = await retryWithoutDenied(api, filters, response, logger);
+      if (!retried) return healthApiError(response);
+      ({ response, excludedClientIds } = retried);
+      if (response.error) return withExcludedNote(healthApiError(response), excludedClientIds);
+    }
 
     const data = response.data;
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
       return errorResponse('**❌ Resposta inesperada da API ao buscar a saúde da carteira**');
     }
 
-    const text = textResponse(formatClientsHealth(data));
+    const text = textResponse(formatClientsHealth(data, { excludedClientIds }));
     const structuredContent = structuredOrNull(data, logger);
     return structuredContent ? { ...text, structuredContent } : text;
   } catch (error) {

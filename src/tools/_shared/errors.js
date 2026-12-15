@@ -165,6 +165,16 @@ const API_ERROR_HINTS = [
     pattern: /Can't close ticket in first stage/i,
     hint: 'O ticket está no 1º estágio: mova-o para outro estágio com update_ticket (stage_name) antes de fechar.'
   },
+  // Apontamento (create_appointment). Textos do api_rails (locales cant_add_appointment e
+  // you_already_have_appointments / user_already_have_appointments).
+  {
+    pattern: /Can't add appointment in first stage/i,
+    hint: 'O ticket está no 1º estágio, que não aceita apontamento: mova-o com update_ticket (stage_name) e aponte de novo.'
+  },
+  {
+    pattern: /already have appointments booked/i,
+    hint: 'Esse intervalo colide com outro apontamento seu (em qualquer ticket). Peça ao usuário o horário real; não desloque o horário por conta própria.'
+  },
   {
     pattern: /cannot be closed without a responsible/i,
     hint: 'Defina o responsável com update_ticket (responsible_id ou responsible_name) e feche de novo.'

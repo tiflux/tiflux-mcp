@@ -9,6 +9,11 @@ const { apiFailureResponse, apiRejectionTail, toolErrorResponse, withValidationR
 const { requireTicketNumber } = require('../_shared/validators');
 const { TICKET_BATCH_HINT } = require('../_shared/ticketLabels');
 
+// A API para no 1o motivo (cadeia if/elsif no fechamento): avisa que outro pode vir e que o lote repete o bloqueio.
+const CLOSE_BATCH_TAIL =
+  '*A API informa um motivo por vez; outro pode aparecer depois deste. ' +
+  'Num lote, os demais tickets da mesma mesa provavelmente têm o mesmo bloqueio: proponha ao usuário preparar os demais antes de fechar de novo.*';
+
 const schema = {
   name: 'close_ticket',
   description:
@@ -17,7 +22,13 @@ const schema = {
     'pode exigir responsável, item de catálogo e campos/checklist obrigatórios preenchidos (confira com get_ticket_checklists); ' +
     'e ao menos uma resposta de atendente (create_ticket_answer; resposta registrada como cliente não conta). ' +
     'Em mesa interna sem apontamento, exige ao menos uma comunicação interna (create_internal_communication); resposta ao cliente não conta. ' +
-    'Se a API recusar (422), o erro traz os motivos em "Detalhes". ' + TICKET_BATCH_HINT,
+    'Se a API recusar (422), o erro traz o motivo em "Detalhes". ' +
+    'A API recusa com UM motivo por vez: depois de corrigir, pode vir outro. ' +
+    'Ordem para preparar: 1) tire do 1º estágio (update_ticket stage_name; o 1º estágio também recusa apontamento); ' +
+    '2) lance o apontamento se a mesa exigir (create_appointment, com o horário real informado pelo usuário); ' +
+    '3) defina responsável e item de catálogo se faltarem; 4) feche. ' +
+    'Em lote, os tickets da mesma mesa costumam ter o mesmo bloqueio: quando um falhar, diga o bloqueio ao usuário e proponha o preparo dos restantes (quantos são), não só do que falhou; prepare só depois da confirmação. ' +
+    TICKET_BATCH_HINT,
   inputSchema: {
     type: 'object',
     properties: {
@@ -35,8 +46,9 @@ async function execute(args, { api }) {
 
     if (response.error) {
       // 422: o ticket existe e uma pre-condicao barrou; a cauda mostra o `detail` (H26).
+      // A cauda do lote e italico e vem depois de `Como resolver`: fica fora do motivo lido pelo Prisma.
       const tail = response.status === 422
-        ? apiRejectionTail(response, 'O TiFlux recusou o fechamento pelos motivos acima.')
+        ? apiRejectionTail(response, 'O TiFlux recusou o fechamento pelos motivos acima.') + '\n\n' + CLOSE_BATCH_TAIL
         : '*Verifique se o ticket existe e se você tem permissão para fechá-lo.*';
       // A5: dica acionavel (`Como resolver:`) para as recusas conhecidas; Código/Mensagem intactos.
       return apiFailureResponse(`**❌ Erro ao fechar ticket #${ticket_number}**`, response, tail, { hints: true });

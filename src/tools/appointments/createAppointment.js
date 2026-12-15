@@ -34,7 +34,11 @@ const { optionalInt, appointmentLines, resolvedLines, knownAppointment422Respons
 
 const schema = {
   name: 'create_appointment',
-  description: 'Criar um novo apontamento (registro de horas trabalhadas) em um ticket específico. Suporta apontamentos sem valorização (mesas sem contrato) e com valorização (atendimento externo/remoto/interno, contrato ou serviço avulso, deslocamento, garantia, valor manual e executor externo). Se o contrato do aditivo estiver com "Permitir apontar" desligado, a API recusa e a tool devolve "Contrato não permite apontamento" (escolha outro aditivo via get_ticket_service_types ou libere com update_contract allow_appointment:true). Para corrigir um apontamento já lançado, use update_appointment (create_appointment cria outro).',
+  description: 'Criar um novo apontamento (registro de horas trabalhadas) em um ticket específico. Suporta apontamentos sem valorização (mesas sem contrato) e com valorização (atendimento externo/remoto/interno, contrato ou serviço avulso, deslocamento, garantia, valor manual e executor externo). Se o contrato do aditivo estiver com "Permitir apontar" desligado, a API recusa e a tool devolve "Contrato não permite apontamento" (escolha outro aditivo via get_ticket_service_types ou libere com update_contract allow_appointment:true). Para corrigir um apontamento já lançado, use update_appointment (create_appointment cria outro). ' +
+    '**Horário e descrição reais:** Nunca invente horário nem descrição: use os que o usuário informou. Sem horário, pergunte antes de chamar. ' +
+    'Em vários tickets, cada apontamento leva o horário real daquele atendimento. Repetir o mesmo intervalo em vários tickets distorce as horas apontadas. ' +
+    'Esta tool não descobre os horários trabalhados nem escreve a descrição: o usuário informa os dois. ' +
+    'O ticket não pode estar no 1º estágio (mova antes com update_ticket).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -234,7 +238,8 @@ function appointmentApiErrorResponse(response, ticketNumber) {
   return apiFailureResponse(
     `**❌ Erro ao criar apontamento no ticket #${ticketNumber}**`,
     response,
-    `*Verifique se a mesa permite o tipo de valorização informado e se os IDs de contrato/serviço são válidos para este cliente.*`
+    `*Verifique se a mesa permite o tipo de valorização informado e se os IDs de contrato/serviço são válidos para este cliente.*`,
+    { hints: true }
   );
 }
 
