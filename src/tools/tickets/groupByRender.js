@@ -1,7 +1,8 @@
 /**
  * groupByRender.js — renderizadores do modo agregado de `list_tickets` para as
  * dimensoes (`responsible`, `stage`, `client`, `status`) e para periodo × responsavel
- * (`day,responsible`, `week,responsible`, `month,responsible`).
+ * (`day,responsible`, `week,responsible`, `month,responsible`), e para os agregados contados
+ * pelo MCP: cumprimento de SLA (`sla`, `responsible,sla`, `desk,sla`) e solicitantes (`requestor`).
  *
  * Modulo interno da entidade tickets (so `list_tickets` consome; nao e `_shared/`).
  * O despachante fica em `listTickets.js` (`renderGroupByResponse`), que continua
@@ -42,12 +43,16 @@ const GROUP_BY_LABELS = {
   'month,responsible': 'mês × responsável',
   catalog: 'catálogo',
   catalog_area: 'área de catálogo',
-  catalog_item: 'item de catálogo'
+  catalog_item: 'item de catálogo',
+  sla: 'cumprimento de SLA',
+  'responsible,sla': 'cumprimento de SLA por responsável',
+  'desk,sla': 'cumprimento de SLA por mesa',
+  requestor: 'solicitante'
 };
 
 // Valores aceitos no enum do schema. Strings exatas (validacao estrita da API: "week,
-// responsible" da 422); os marcados `clientSide` em DIMENSIONS nao vao a API — o MCP conta
-// por conta propria (catalogGroupBy.js).
+// responsible" da 422); os marcados `clientSide` em DIMENSIONS e os de CLIENT_SIDE_EXTRA nao
+// vao a API — o MCP conta por conta propria (catalogGroupBy.js, slaGroupBy.js, requestorGroupBy.js).
 const GROUP_BY_VALUES = Object.keys(GROUP_BY_LABELS);
 
 // Dimensoes: campo do ID no bucket (null = sem coluna de ID), cabecalho da coluna, se o
@@ -63,9 +68,17 @@ const DIMENSIONS = {
   catalog_item: { idKey: 'services_catalogs_item_id', column: 'Catálogo › Área › Item', perDesk: false, clientSide: true }
 };
 
+// Contados pelo MCP com saida propria (nao reusam renderDimension): cumprimento de SLA e solicitante.
+const CLIENT_SIDE_EXTRA = new Set(['sla', 'responsible,sla', 'desk,sla', 'requestor']);
+
+/** O group_by de catalogo (contado pelo MCP, exige uma mesa)? */
+function isCatalogGroupBy(groupBy) {
+  return Boolean(DIMENSIONS[groupBy]?.clientSide);
+}
+
 /** O group_by e contado pelo MCP (nao vai a API)? */
 function isClientSideGroupBy(groupBy) {
-  return Boolean(DIMENSIONS[groupBy]?.clientSide);
+  return isCatalogGroupBy(groupBy) || CLIENT_SIDE_EXTRA.has(groupBy);
 }
 
 const PERIOD_RESPONSIBLE_RE = /^(day|week|month),responsible$/;
@@ -418,6 +431,164 @@ function renderPeriodResponsible({ buckets, groupBy, unitLabel, dtSuffix, agg, f
   return renderBudgeted(build, { v, verbosityExplicit, total: agg });
 }
 
+// ---------------------------------------------------------------------------
+// Cumprimento de SLA (sla / responsible,sla / desk,sla) e solicitantes (requestor)
+// ---------------------------------------------------------------------------
+
+// Linhas extras do rich (avisos + filtros) antes do rodape; nada quando nao ha linha.
+function richExtraLines(lines) {
+  return lines.length > 0 ? `\n\n${lines.join('\n')}` : '';
+}
+
+/** Percentual com 1 casa em pt-BR ("85,7%"); denominador 0 → "—" (nunca "0%"). */
+function slaPercent(met, total) {
+  if (!total) return '—';
+  return `${((met / total) * 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
+}
+
+// Linha do compact nunca comeca com "#" (o Assistente IA le `^#N ` como linha de ticket).
+function safeLineStart(line) {
+  return line.startsWith('#') ? `\\${line}` : line;
+}
+
+const SLA_TITLE_SUFFIX = { sla: '', 'responsible,sla': ' por responsável', 'desk,sla': ' por mesa' };
+const SLA_GROUP_COLUMN = { 'responsible,sla': 'Responsável', 'desk,sla': 'Mesa' };
+const SLA_EMPTY_GROUP = { 'responsible,sla': NO_RESPONSIBLE_LABEL, 'desk,sla': '(sem mesa)' };
+
+function slaPremise(groupBy) {
+  const responsible = groupBy === 'responsible,sla' ? 'Responsável = responsável atual do ticket. ' : '';
+  return `${responsible}Cancelados e mesas sem SLA ficam fora do percentual.`;
+}
+
+function slaDisabledWarning(disabled) {
+  if (!disabled) return '';
+  const noun = disabled === 1 ? '1 ticket' : `${disabled} tickets`;
+  return `⚠️ ${noun} sem prazo de solução (tem SLA de atendimento, mas o de solução foi desativado, pausado ou não cobre a mesa): fora do % de solução (o relatório "Cumprimento SLA" do TiFlux conta como não cumprido).`;
+}
+
+function slaCompactStats(stats) {
+  const disabled = stats.disabled ? ` · sem prazo de solução ${stats.disabled}` : '';
+  return `solução ${stats.solMet}/${stats.solTotal} (${slaPercent(stats.solMet, stats.solTotal)}) · ` +
+    `atendimento ${stats.attMet}/${stats.attTotal} (${slaPercent(stats.attMet, stats.attTotal)}) · sem SLA ${stats.noSla}${disabled}`;
+}
+
+function slaRichCells(stats, withDisabled) {
+  const cells = [
+    stats.closed,
+    `${stats.solMet} de ${stats.solTotal}`, slaPercent(stats.solMet, stats.solTotal),
+    `${stats.attMet} de ${stats.attTotal}`, slaPercent(stats.attMet, stats.attTotal),
+    stats.noSla
+  ];
+  if (withDisabled) cells.push(stats.disabled);
+  return cells.join(' | ');
+}
+
+function slaRowName(row, groupBy) {
+  return row.name === null ? SLA_EMPTY_GROUP[groupBy] : singleLine(row.name);
+}
+
+/**
+ * Cumprimento de SLA do recorte (so fechados): total do recorte + uma linha por responsavel/mesa.
+ * Total na 1a linha (compact) / na 1a linha da tabela (rich), antes dos grupos: sobrevive ao corte.
+ * @param {object} p - { groupBy, total, rows, dateType, filtersBlock, notes: string[], v, verbosityExplicit }
+ * @returns {string}
+ */
+function renderSlaCompliance({ groupBy, total, rows, dateType, filtersBlock, notes = [], v, verbosityExplicit }) {
+  const axis = dateType === 'created_at' ? 'data de criação' : 'data de fechamento';
+  const titleSuffix = SLA_TITLE_SUFFIX[groupBy] ?? '';
+  const grouped = groupBy !== 'sla';
+  const withDisabled = total.disabled > 0;
+  const premise = slaPremise(groupBy);
+  const disabledLine = slaDisabledWarning(total.disabled);
+  const counts = rows.map(r => r.closed);
+  const extraLines = [disabledLine, ...notes].filter(Boolean);
+
+  const build = (mode) => {
+    if (mode === 'compact') {
+      const first = `Cumprimento de SLA${titleSuffix} (${axis}; ${total.closed} fechados): ${slaCompactStats(total)}`;
+      const tailLines = [premise, ...extraLines, filtersBlock].filter(Boolean);
+      return {
+        head: rows.length > 0 ? `${first}\n` : first,
+        parts: rows.map(r => {
+          const id = r.id === null ? '' : ` (ID ${r.id})`;
+          return safeLineStart(`${inlineName(slaRowName(r, groupBy))}${id}: fechados ${r.closed} · ${slaCompactStats(r)}`);
+        }),
+        sep: '\n',
+        cutSep: '\n',
+        tail: tailLines.length > 0 ? `\n${tailLines.join('\n')}` : '',
+        counts,
+        noun: 'grupos'
+      };
+    }
+    const columns = [
+      grouped ? SLA_GROUP_COLUMN[groupBy] : 'Recorte',
+      grouped ? 'ID' : null,
+      'Fechados', 'SLA de solução cumprido', '%', 'SLA de atendimento cumprido', '%', 'Sem SLA',
+      withDisabled ? 'Sem prazo de solução' : null
+    ].filter(Boolean);
+    const totalRow = `| **Total do recorte** |${grouped ? ' — |' : ''} ${slaRichCells(total, withDisabled)} |`;
+    const tailLines = [...extraLines, filtersBlock].filter(Boolean);
+    return {
+      head: `**📊 Cumprimento de SLA${titleSuffix}** (${axis}) — ${total.closed} tickets fechados\n${premise}\n\n` +
+        `| ${columns.join(' | ')} |\n|${'---|'.repeat(columns.length)}\n${totalRow}` + (rows.length > 0 ? '\n' : ''),
+      parts: rows.map(r => `| ${escapeCell(slaRowName(r, groupBy))} | ${r.id ?? '—'} | ${slaRichCells(r, withDisabled)} |`),
+      sep: '\n',
+      cutSep: '\n\n',
+      tail: `${richExtraLines(tailLines)}${richTail(mode)}`,
+      counts,
+      noun: 'grupos'
+    };
+  };
+
+  return renderBudgeted(build, { v, verbosityExplicit, total: total.closed });
+}
+
+const NO_REQUESTOR_LABEL = '(sem solicitante)';
+
+/**
+ * Contagem por solicitante, com o total de solicitantes UNICOS no cabecalho (sobrevive ao corte).
+ * @param {object} p - { rows, unique, none, total, filtersBlock, notes: string[], v, verbosityExplicit }
+ * @returns {string}
+ */
+function renderRequestors({ rows, unique, none, total, filtersBlock, notes = [], v, verbosityExplicit }) {
+  const all = none > 0 ? [...rows, { id: null, name: null, email: null, count: none, empty: true }] : rows;
+  const counts = all.map(r => r.count);
+  const label = (r) => (r.empty ? NO_REQUESTOR_LABEL : singleLine(r.name ?? r.email ?? `Solicitante ${r.id}`));
+  const noneNote = none > 0 ? ` — ${none} sem solicitante, fora dos únicos` : '';
+
+  const build = (mode) => {
+    if (mode === 'compact') {
+      const tailLines = [...notes, filtersBlock].filter(Boolean);
+      return {
+        head: `Solicitantes únicos: ${unique} (${total} tickets). `,
+        parts: all.map(r => {
+          const email = !r.empty && r.email && r.name ? ` <${inlineName(singleLine(r.email))}>` : '';
+          const id = r.id === null ? '' : ` (ID ${r.id})`;
+          return `${inlineName(label(r))}${email}${id}: ${r.count}`;
+        }),
+        sep: ' · ',
+        cutSep: ' · ',
+        tail: tailLines.length > 0 ? `\n${tailLines.join('\n')}` : '',
+        counts,
+        noun: 'grupos'
+      };
+    }
+    const tailLines = [...notes, filtersBlock].filter(Boolean);
+    return {
+      head: `**📊 Tickets por solicitante** — total: ${total}\n**Solicitantes únicos: ${unique}**${noneNote}\n\n` +
+        `| Solicitante | E-mail | ID | Tickets |\n|---|---|---|---|\n`,
+      parts: all.map(r => `| ${escapeCell(label(r))} | ${escapeCell(r.empty ? '—' : singleLine(r.email ?? '—'))} | ${r.id ?? '—'} | ${r.count} |`),
+      sep: '\n',
+      cutSep: '\n\n',
+      tail: `${richExtraLines(tailLines)}${richTail(mode)}`,
+      counts,
+      noun: 'grupos'
+    };
+  };
+
+  return renderBudgeted(build, { v, verbosityExplicit, total });
+}
+
 module.exports = {
   GROUP_BY_LABELS,
   GROUP_BY_VALUES,
@@ -425,7 +596,11 @@ module.exports = {
   groupByLabel,
   groupByKind,
   hasDateAxis,
+  isCatalogGroupBy,
   isClientSideGroupBy,
   renderDimension,
-  renderPeriodResponsible
+  renderPeriodResponsible,
+  renderSlaCompliance,
+  renderRequestors,
+  slaPercent
 };

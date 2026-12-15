@@ -11,11 +11,9 @@
  * catalogo certos; ticket sem catalogo sai na linha "(sem catálogo)". A soma das linhas e o
  * total do recorte.
  *
- * Teto: MAX_TICKETS (2.000 = 10 paginas de 200) dentro do prazo de 40 s (mapWithDeadline,
- * concorrencia 4). A 1a pagina traz o total (X-Total-Items): acima do teto, NADA e contado
- * (erro pedindo para encurtar o periodo ou afunilar). Pagina que falha, prazo estourado ou 429
- * (o HttpClient ja retentou; o MCP para de consultar para nao esgotar a cota da organizacao)
- * no meio da leitura: a contagem sai PARCIAL com aviso de quantos tickets foram lidos.
+ * A leitura paginada (teto MAX_TICKETS = 2.000, prazo de 40 s, parada no 429, dedupe, aviso
+ * de contagem PARCIAL) vive em recorteReader.js, compartilhada com slaGroupBy.js e
+ * requestorGroupBy.js.
  *
  * Recorte por catalogo:
  *   - services_catalogs_item_ids sozinho (ate MAX_FILTER_IDS): vai a API como filtro.
@@ -26,21 +24,15 @@
  *     os IDs sao conferidos nos tickets lidos, nao mandados a API.
  */
 
-const { errorResponse, apiFailureResponse, isTicketsLicenseError, ticketsLicenseErrorResponse } = require('../_shared/errors');
-const { mapWithDeadline, DEFAULT_DEADLINE_MS } = require('../_shared/boundedFanOut');
+const { DEFAULT_DEADLINE_MS } = require('../_shared/boundedFanOut');
 const { normalizeText } = require('../_shared/fuzzyMatch');
 const { MAX_FILTER_IDS } = require('./ticketListFilters');
+const { readRecorte, MAX_TICKETS, PAGE_SIZE } = require('./recorteReader');
 
-const PAGE_SIZE = 200;
-const MAX_PAGES = 10;
-const MAX_TICKETS = PAGE_SIZE * MAX_PAGES; // 2.000 tickets lidos no maximo por chamada
-const CONCURRENCY = 4;
-const RATE_LIMIT_STATUS = 429;
 const NO_CATALOG_LABEL = '(sem catálogo)';
 const SEP = ' › ';
 const LABELS = { catalog: 'catálogo', catalog_area: 'área de catálogo', catalog_item: 'item de catálogo' };
 
-const fmt = (n) => n.toLocaleString('pt-BR');
 const clean = (value) => String(value || '').trim();
 
 /** Ticket sem catalogo: sem services_catalog ou sem item/area/catalogo gravado. */
@@ -77,71 +69,14 @@ function parseIds(raw) {
   return raw ? [...new Set(String(raw).split(',').map(s => s.trim()).filter(Boolean))] : [];
 }
 
-class PageError extends Error {
-  constructor(response) {
-    super(response.error || 'página sem lista');
-    this.response = response;
-  }
-}
-
-function readPage(api, base, offset, guard) {
-  return api.listTickets({ ...base, limit: PAGE_SIZE, offset }).then(response => {
-    if (response.error && Number(response.status) === RATE_LIMIT_STATUS) guard.rateLimited = true;
-    if (response.error || !Array.isArray(response.data)) throw new PageError(response.error ? response : { error: 'página sem lista', status: 'NO_DATA' });
-    return response.data;
-  });
-}
-
-function tooManyTicketsResponse(total, groupBy, catalogQuery) {
-  const afterRead = catalogQuery ? ` O catalog_query filtra os tickets depois da leitura: não reduz esse total.` : '';
-  return errorResponse(
-    `**❌ Recorte grande demais para contar por ${LABELS[groupBy]}**\n\n` +
-    `**Mensagem:** O recorte tem ${fmt(total)} tickets. A contagem por catálogo lê os tickets do recorte e vai até ${fmt(MAX_TICKETS)} por chamada; acima disso nada é contado (sem contagem parcial).${afterRead}\n\n` +
-    `**Como resolver:** encurte o período (start_datetime/end_datetime, ex.: um mês por vez) ou afunile o recorte (filter_by, services_catalogs_item_ids, responsável, cliente, estágio) e chame de novo, um recorte por vez.`
-  );
-}
-
-function partialWarning(read, total, rateLimited) {
-  const why = rateLimited
-    ? 'limite de requisições da API (429): o MCP parou de ler para não esgotar a cota da organização'
-    : 'tempo/erro ao ler páginas do recorte';
-  return `Contagem PARCIAL: lidos ${fmt(read)} de ${fmt(total)} tickets do recorte (${why}). Os números abaixo contam só os tickets lidos. Chame de novo em instantes ou encurte o período.`;
-}
-
-/**
- * Le as paginas 2..N do recorte (a 1a ja veio). Para no prazo e no 429.
- * @returns {Promise<{ tickets: object[], incomplete: boolean, rateLimited: boolean }>}
- */
-async function readRemainingPages({ api, base, pages, deadlineMs, startedAt }) {
-  if (pages <= 1) return { tickets: [], incomplete: false, rateLimited: false };
-  const guard = { rateLimited: false };
-  const offsets = Array.from({ length: pages - 1 }, (_, i) => i + 2);
-  const { results, pending } = await mapWithDeadline(offsets, (offset) => readPage(api, base, offset, guard), {
-    concurrency: CONCURRENCY, deadlineMs, startedAt, shouldStop: () => guard.rateLimited
-  });
+/** Textos do erro de recorte grande demais (recorteReader), na dimensao de catalogo. */
+function tooManyTexts(groupBy, catalogQuery) {
   return {
-    tickets: results.filter(r => r.ok).flatMap(r => r.value),
-    incomplete: pending.length > 0 || results.some(r => !r.ok),
-    rateLimited: guard.rateLimited
+    purpose: `contar por ${LABELS[groupBy]}`,
+    reader: 'A contagem por catálogo',
+    extra: catalogQuery ? ` O catalog_query filtra os tickets depois da leitura: não reduz esse total.` : '',
+    narrow: 'filter_by, services_catalogs_item_ids, responsável, cliente, estágio'
   };
-}
-
-/** Le ticket repetido entre paginas (o recorte mudou durante a leitura) uma vez so. */
-function dedupe(tickets) {
-  const seen = new Set();
-  return tickets.filter(t => {
-    const id = t?.ticket_number ?? t?.id;
-    if (id === undefined || id === null) return true;
-    if (seen.has(id)) return false;
-    seen.add(id);
-    return true;
-  });
-}
-
-/** Total do recorte: X-Total-Items; sem header, so da para confiar numa 1a pagina incompleta. */
-function recorteTotal(response, firstPage) {
-  if (typeof response.total === 'number') return response.total;
-  return firstPage.length < PAGE_SIZE ? firstPage.length : null;
 }
 
 function countByGroup(tickets, groupBy) {
@@ -170,7 +105,6 @@ function countByGroup(tickets, groupBy) {
  *   contagem para a menor; `incomplete` = leitura parcial (vazio com incomplete nao e "nenhum ticket")
  */
 async function countTicketsByCatalog({ api, filters, groupBy, catalogQuery, explicitItemIds, deadlineMs = DEFAULT_DEADLINE_MS }) {
-  const startedAt = Date.now();
   const base = { ...filters };
   delete base.group_by;
   delete base.offset;
@@ -182,29 +116,11 @@ async function countTicketsByCatalog({ api, filters, groupBy, catalogQuery, expl
   if (idsToApi) base.services_catalogs_item_ids = ids.join(',');
   const matches = catalogMatcher(catalogQuery, ids.length > 0 && !idsToApi ? new Set(ids) : null);
 
-  const first = await api.listTickets({ ...base, limit: PAGE_SIZE, offset: 1 });
-  if (first.error) {
-    if (isTicketsLicenseError(first)) return { error: true, response: ticketsLicenseErrorResponse() };
-    return { error: true, response: apiFailureResponse('**❌ Erro ao ler os tickets do recorte**', first, '*Verifique os filtros e tente de novo.*') };
-  }
-  const firstPage = Array.isArray(first.data) ? first.data : [];
-  const total = recorteTotal(first, firstPage);
-  if (total === null) {
-    return { error: true, response: apiFailureResponse('**❌ Erro ao ler os tickets do recorte**', { status: 'NO_TOTAL', error: 'a API não informou o total do recorte (X-Total-Items)' }, '*Tente de novo em instantes.*') };
-  }
-  if (total > MAX_TICKETS) return { error: true, response: tooManyTicketsResponse(total, groupBy, catalogQuery) };
-
-  const pages = Math.ceil(total / PAGE_SIZE);
-  const rest = await readRemainingPages({ api, base, pages, deadlineMs, startedAt });
-  const read = dedupe([...firstPage, ...rest.tickets]);
-  const counted = matches ? read.filter(matches) : read;
+  const recorte = await readRecorte({ api, filters: base, tooMany: tooManyTexts(groupBy, catalogQuery), deadlineMs });
+  if (recorte.error) return recorte;
+  const counted = matches ? recorte.tickets.filter(matches) : recorte.tickets;
   const buckets = countByGroup(counted, groupBy);
-  const agg = counted.length;
-
-  const warnings = [];
-  const incomplete = rest.incomplete;
-  if (incomplete) warnings.push(partialWarning(read.length, total, rest.rateLimited));
-  return { error: false, buckets, agg, warnings, incomplete };
+  return { error: false, buckets, agg: counted.length, warnings: recorte.warnings, incomplete: recorte.incomplete };
 }
 
 module.exports = { countTicketsByCatalog, MAX_TICKETS, PAGE_SIZE, NO_CATALOG_LABEL };

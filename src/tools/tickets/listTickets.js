@@ -44,9 +44,12 @@ const { zeroFillTemporalBuckets, isoWeekRangeLabel } = require('../_shared/tempo
 const { slugToNumber, validSlugs } = require('./createdByWayOf');
 const { lastAnswerLabel } = require('../_shared/ticketLabels');
 const {
-  GROUP_BY_VALUES, groupByLabel, groupByKind, hasDateAxis, isClientSideGroupBy, renderDimension, renderPeriodResponsible
+  GROUP_BY_VALUES, groupByLabel, groupByKind, hasDateAxis, isCatalogGroupBy, isClientSideGroupBy,
+  renderDimension, renderPeriodResponsible, renderSlaCompliance, renderRequestors
 } = require('./groupByRender');
 const { countTicketsByCatalog, MAX_TICKETS: MAX_CATALOG_TICKETS } = require('./catalogGroupBy');
+const { isSlaGroupBy, computeSlaCompliance } = require('./slaGroupBy');
+const { countRequestors } = require('./requestorGroupBy');
 const {
   MAX_FILTER_IDS, capFilterIds, capIdFilters, normalizeRequestorEmails, clampListLimit, resolveStageAcrossDesks
 } = require('./ticketListFilters');
@@ -149,13 +152,15 @@ const DAY_MS = 24 * HOUR_MS;
 // Veredito de SLA de ticket FECHADO. A API calcula na propria listagem:
 // attend_sla_solution = solved_in_time < solve_expiration; attend_sla = 1o
 // atendimento < attend_expiration. Mesa sem SLA (ou sem prazo) → null → nada.
+// Termos do produto (relatorio "Cumprimento SLA"): "SLA de solução/de atendimento
+// cumprido/não cumprido" (decisao 4 da spec 2026-12-14-cumprimento-sla-por-responsavel-e-solicitantes).
 function closedSlaVerdicts(ticket) {
   const sla = ticket.sla_info;
   if (!sla || !isSetValue(sla.solved_in_time)) return [];
-  const verdict = (ok) => (ok ? 'no prazo' : 'fora do prazo');
+  const verdict = (ok) => (ok ? 'cumprido' : 'não cumprido');
   const out = [];
-  if (isSetValue(sla.attend_sla_solution)) out.push(`solução ${verdict(sla.attend_sla_solution)}`);
-  if (isSetValue(sla.attend_sla)) out.push(`1º atendimento ${verdict(sla.attend_sla)}`);
+  if (isSetValue(sla.attend_sla_solution)) out.push(`SLA de solução ${verdict(sla.attend_sla_solution)}`);
+  if (isSetValue(sla.attend_sla)) out.push(`SLA de atendimento ${verdict(sla.attend_sla)}`);
   return out;
 }
 
@@ -340,11 +345,12 @@ function buildFilterEntries(opts) {
     finalPriorityIds, priority_name,
     effectiveFilterBy, filterByAssumed, is_closed,
     filter_by: origFilterBy,
-    date_type, start_datetime, end_datetime,
+    date_type, dateTypeAssumed, start_datetime, end_datetime,
     group_by, sla_expiring_before,
     search, update_start_datetime, update_end_datetime,
     created_by_way_of
   } = opts;
+  const slaGroupBy = isSlaGroupBy(group_by);
 
   const entries = [];
 
@@ -412,7 +418,7 @@ function buildFilterEntries(opts) {
     entries.push({
       label: 'Tipo de data',
       value: date_type === 'solved_in_time' ? 'fechamento/resolução (solved_in_time)' : 'criação (created_at)',
-      origin: 'informado'
+      origin: dateTypeAssumed ? 'assumido' : 'informado'
     });
   }
 
@@ -440,7 +446,8 @@ function buildFilterEntries(opts) {
   const statusLabelMap = { open: 'Abertos', closed: 'Fechados', canceled: 'Cancelados', all: 'Todos' };
   if (effectiveFilterBy) {
     const statusText = statusLabelMap[effectiveFilterBy] || effectiveFilterBy;
-    const note = filterByAssumed ? ' — assumido; use "all" para incluir cancelados' : '';
+    const assumedNote = slaGroupBy ? ' — assumido; o cumprimento de SLA conta só fechados' : ' — assumido; use "all" para incluir cancelados';
+    const note = filterByAssumed ? assumedNote : '';
     entries.push({
       label: 'Status',
       value: `${statusText}${note}`,
@@ -453,7 +460,8 @@ function buildFilterEntries(opts) {
       origin: 'informado'
     });
   } else {
-    entries.push({ label: 'Status', value: 'Abertos', origin: 'padrao' });
+    const openOnlyNote = group_by === 'requestor' ? ' — só abertos; use filter_by="all" para incluir fechados' : '';
+    entries.push({ label: 'Status', value: `Abertos${openOnlyNote}`, origin: 'padrao' });
   }
 
   // Agrupamento
@@ -471,13 +479,14 @@ function buildFilterEntries(opts) {
 
 const schema = {
   name: 'list_tickets',
-  description: `Lista tickets. Já traz data/hora de ABERTURA (rich: "Criado em", com hora em horário de Brasília) e, quando fechado, de FECHAMENTO ("Fechado em" no rich; sufixo "| fechado ..." no compact); em ticket aberto, o VENCIMENTO do SLA ("Resolução vence"/"| resolução vence ...", "atendimento vence ..." e "pausado"; " (estourado)" quando o prazo já passou e o SLA estourou — atendimento com prazo passado só aparece se estourou). Em ticket FECHADO traz o veredito do SLA ("solução no prazo"/"solução fora do prazo" e "1º atendimento no prazo"/"fora do prazo"; mesa sem SLA não mostra veredito). Todo ticket traz a duração ("durou Xd Yh" do aberto ao fechado; "aberto há Xd" se aberto) e, quando a API informa, quem respondeu por último ("última resposta: cliente" ou "atendente"), nos modos rich e compact. No compact, a linha termina com "| via <canal>" (canal em que o ticket foi criado, ex.: "via Whatsapp"). Não é preciso chamar get_ticket por ticket para essas datas nem para o SLA. A API não ordena pelo prazo: ordene você. Para CONTAR/COMPARAR/TENDÊNCIA use \`group_by\` ou \`get_tickets_comparison\` (dois períodos), sem paginar.
+  description: `Lista tickets. Já traz data/hora de ABERTURA (rich: "Criado em", com hora em horário de Brasília) e, quando fechado, de FECHAMENTO ("Fechado em" no rich; sufixo "| fechado ..." no compact); em ticket aberto, o VENCIMENTO do SLA ("Resolução vence"/"| resolução vence ...", "atendimento vence ..." e "pausado"; " (estourado)" quando o prazo já passou e o SLA estourou — atendimento com prazo passado só aparece se estourou). Em ticket FECHADO traz o veredito do SLA ("SLA de solução cumprido"/"SLA de solução não cumprido" e "SLA de atendimento cumprido"/"SLA de atendimento não cumprido"; cumprido = dentro do prazo; mesa sem SLA não mostra veredito). Todo ticket traz a duração ("durou Xd Yh" do aberto ao fechado; "aberto há Xd" se aberto) e, quando a API informa, quem respondeu por último ("última resposta: cliente" ou "atendente"), nos modos rich e compact. No compact, a linha termina com "| via <canal>" (canal em que o ticket foi criado, ex.: "via Whatsapp"). Não é preciso chamar get_ticket por ticket para essas datas nem para o SLA. A API não ordena pelo prazo: ordene você. Para CONTAR/COMPARAR/TENDÊNCIA use \`group_by\` ou \`get_tickets_comparison\` (dois períodos), sem paginar — inclusive % de SLA cumprido (group_by "sla"/"responsible,sla"/"desk,sla") e solicitantes únicos (group_by "requestor").
 
 **Regras:**
 - Status sozinho (filter_by/is_closed) NÃO basta: exige MESA ou outro recorte forte (cliente, solicitante, responsável, stage_ids, período, período de atualização (update_start_datetime/update_end_datetime), sla_expiring_before, search com 3+ caracteres, catálogo, prioridade, group_by). search mais curto só vale junto com a mesa (ou outro recorte). Busca ampla sem recorte → PERGUNTE a mesa antes de chamar.
 - Nome de MESA/equipe ("tickets do tuitui", "do Suporte") = desk_name. Nome de PESSOA: "tickets do João"/"abertos pelo João" = solicitante (requestor_email/requestor_ids); "atribuídos ao João"/"com o João" = responsible_name. client_name só se o usuário disser "cliente"/"empresa" ou der nome corporativo. Na dúvida entre mesa e pessoa, pergunte.
 - date_type="solved_in_time" (data de fechamento) exige filter_by "closed" (assumido se omitido), "canceled" ou "all"; com "open" é erro.
 - stage_name, catalog_query, priority_name e group_by de catálogo ("catalog"/"catalog_area"/"catalog_item") exigem mesa; stage_ids, services_catalogs_item_ids e priority_ids, não.
+- Cumprimento de SLA (group_by "sla", "responsible,sla", "desk,sla"): cumprido = dentro do prazo (o mesmo que "no prazo"). Conta só FECHADOS (filter_by "closed" é assumido se omitido; "open", "canceled" ou "all" dão erro). Período pela data de FECHAMENTO (date_type "solved_in_time" é assumido se omitido). Responsável = responsável ATUAL do ticket. SLA em risco de tickets ABERTOS continua em sla_expiring_before.
 
 **Receitas:**
 - fechados por mês na mesa X → desk_name + date_type="solved_in_time" + filter_by="closed" + group_by="month"
@@ -489,7 +498,11 @@ const schema = {
 - chamados por área de catálogo na mesa X no último trimestre → desk_name + período + group_by="catalog_area" (UMA chamada, conta exato; por catálogo: "catalog"; por item: "catalog_item"; mesa obrigatória; até ${MAX_CATALOG_TICKETS.toLocaleString('pt-BR')} tickets no recorte — acima, encurte o período)
 - prioridade alta → priority_name="alta" + desk_name
 - SLA a vencer hoje na mesa X → desk_name + sla_expiring_before=fim do dia + limit=200 (cada linha traz o vencimento)
-- fechados fora do prazo em 2025 na mesa X → desk_name + date_type="solved_in_time" + filter_by="closed" + período de 2025 + limit=200; conte os itens com "solução fora do prazo" (group_by não traz SLA). Se o total passar da página, pagine até o fim ou avise que a contagem é parcial
+- % de SLA cumprido por atendente em novembro na mesa X → desk_name + group_by="responsible,sla" + período de novembro (UMA chamada; filter_by e date_type são assumidos; não pagine para contar)
+- SLA do Fulano em novembro → responsible_name="Fulano" + group_by="sla" + período de novembro (não use sla_expiring_before: ele é para abertos)
+- quantos tickets o Fulano fechou fora do prazo em 2025 → responsible_name + group_by="sla" + período de 2025 (não cumpridos = com SLA − cumpridos)
+- mesas que menos cumpriram SLA no trimestre → group_by="desk,sla" + período do trimestre
+- solicitantes únicos que abriram tickets em novembro na mesa X → desk_name + group_by="requestor" + date_type="created_at" + filter_by="all" + período de novembro
 - sem resposta do cliente há N dias na mesa X → desk_name + filter_by="open" + update_end_datetime=hoje menos N dias; fique só com os itens "última resposta: atendente" (item sem "última resposta" não tem o dado: diga quantos ficaram de fora). É aproximado: qualquer atualização do ticket muda a data de atualização
 - abertos da mesa X que falam de "API" → desk_name + filter_by="open" + search="API" (palavra inteira no título ou na descrição; não olha respostas)
 - este semestre vs anterior → get_tickets_comparison`,
@@ -525,9 +538,11 @@ const schema = {
       group_by: {
         type: 'string',
         enum: GROUP_BY_VALUES,
-        description: 'Agrupa a CONTAGEM de tickets em vez de listar (resumo com a quantidade por grupo, não a lista). "day"/"week"/"month" agrupam por período (combine com date_type + start/end) para comparação/tendência; períodos sem tickets aparecem com contagem 0 quando start/end são informados. "desk" agrupa por mesa (ex: "tickets em aberto por mesa", "mesas com SLA em risco"). "responsible", "stage", "client" e "status" agrupam por responsável, estágio, cliente e status, ordenados da maior contagem para a menor; cada grupo traz o ID para seguir com responsible_ids/stage_ids/client_ids, tickets sem responsável saem como "(sem responsável)" e homônimos ficam em linhas separadas (pelo ID). "stage" e "status" são por mesa: o mesmo nome em mesas diferentes sai em linhas diferentes, com a mesa. "day,responsible", "week,responsible" e "month,responsible" (string exata, sem espaço) cruzam período × responsável numa ÚNICA chamada, para qualquer número de pessoas — não filtre por responsible_ids nem chame uma vez por pessoa; a saída é uma tabela pessoa × período (até 16 períodos) ou, no compact e em janelas maiores, uma linha "Períodos:" com a janela inteira (abreviada com "… +N períodos omitidos da lista" quando há períodos demais) e uma linha por pessoa só com os períodos que têm ticket (período ausente = 0). Um "·" dentro de um nome sai escapado como "\\·". Com muitos grupos, a saída é cortada e a última linha diz quantos grupos e quantos tickets ficaram de fora. ' +
+        description: 'Agrupa a CONTAGEM de tickets em vez de listar (resumo com a quantidade por grupo, não a lista). ' +
+          '"sla", "responsible,sla" e "desk,sla" (string exata, sem espaço) dão o CUMPRIMENTO DE SLA dos tickets FECHADOS — do recorte inteiro, por responsável ou por mesa: fechados, SLA de solução cumprido (cumpridos de quantos com SLA, %), SLA de atendimento cumprido (idem) e sem SLA, com a linha "Total do recorte" primeiro. Use para "% de SLA cumprido por atendente/mesa" e "quantos fechados fora do prazo", em vez de paginar e contar. Só fechados (filter_by "closed" assumido; outro valor é erro), período pela data de fechamento (date_type "solved_in_time" assumido), responsável atual; mesa sem SLA fica em "sem SLA" e ticket com SLA de atendimento mas sem prazo de solução fica fora do % de solução (aviso ⚠️). "requestor" conta tickets por solicitante e dá na 1ª linha o total de SOLICITANTES ÚNICOS; sem filter_by conta só ABERTOS — para contar todos, passe filter_by="all". Esses quatro não exigem mesa e herdam todos os filtros. ' +
+          '"day"/"week"/"month" agrupam por período (combine com date_type + start/end) para comparação/tendência; períodos sem tickets aparecem com contagem 0 quando start/end são informados. "desk" agrupa por mesa (ex: "tickets em aberto por mesa", "mesas com SLA em risco"). "responsible", "stage", "client" e "status" agrupam por responsável, estágio, cliente e status, ordenados da maior contagem para a menor; cada grupo traz o ID para seguir com responsible_ids/stage_ids/client_ids, tickets sem responsável saem como "(sem responsável)" e homônimos ficam em linhas separadas (pelo ID). "stage" e "status" são por mesa: o mesmo nome em mesas diferentes sai em linhas diferentes, com a mesa. "day,responsible", "week,responsible" e "month,responsible" (string exata, sem espaço) cruzam período × responsável numa ÚNICA chamada, para qualquer número de pessoas — não filtre por responsible_ids nem chame uma vez por pessoa; a saída é uma tabela pessoa × período (até 16 períodos) ou, no compact e em janelas maiores, uma linha "Períodos:" com a janela inteira (abreviada com "… +N períodos omitidos da lista" quando há períodos demais) e uma linha por pessoa só com os períodos que têm ticket (período ausente = 0). Um "·" dentro de um nome sai escapado como "\\·". Com muitos grupos, a saída é cortada e a última linha diz quantos grupos e quantos tickets ficaram de fora. ' +
           '"catalog", "catalog_area" e "catalog_item" contam por catálogo, área de catálogo (rótulo "Catálogo › Área") e item de catálogo (com o ID para seguir com services_catalogs_item_ids), EXATO no período/filtros, numa chamada: EXIGEM UMA mesa (desk_name ou um único desk_ids; sem mesa é erro: pergunte a mesa). O MCP lê os tickets do recorte (até 10 páginas) e conta pelo catálogo gravado em cada ticket; tickets sem catálogo saem na linha "(sem catálogo)"; a soma das linhas é o total. Repasse os números como vierem, com os avisos ⚠️. ' +
-          `Até ${MAX_CATALOG_TICKETS.toLocaleString('pt-BR')} tickets no recorte: acima disso é erro (nada é contado) — encurte o período (ex.: um mês por vez) ou afunile (filter_by, services_catalogs_item_ids, responsável, cliente) e chame de novo. Com catalog_query, só os tickets cujo catálogo, área ou item contém o termo são contados (catalog_query + services_catalogs_item_ids = união dos dois). Se a leitura parar no meio (tempo ou limite de requisições), a contagem sai PARCIAL com aviso ⚠️ de quantos tickets foram lidos. Uma chamada por vez, nunca em paralelo.`
+          `Catálogo, SLA e solicitante são contados pelo MCP lendo os tickets do recorte: até ${MAX_CATALOG_TICKETS.toLocaleString('pt-BR')} tickets no recorte; acima disso é erro (nada é contado) — encurte o período (ex.: um mês por vez) ou afunile (filter_by, services_catalogs_item_ids, responsável, cliente) e chame de novo. Com catalog_query, só os tickets cujo catálogo, área ou item contém o termo são contados (catalog_query + services_catalogs_item_ids = união dos dois). Se a leitura parar no meio (tempo ou limite de requisições), a contagem sai PARCIAL com aviso ⚠️ de quantos tickets foram lidos. Uma chamada por vez, nunca em paralelo.`
       },
       sla_expiring_before: {
         type: 'string',
@@ -549,7 +564,9 @@ const schema = {
 };
 
 // group_by sem buckets: sem tabela — exibe filtros + diagnostico para nao deixar o modelo inventar zeros.
-async function renderEmptyGroupBy({ api, filters, filtersBlock, unitLabel, dtSuffix, filterByAssumed, v }) {
+const SOLVED_IN_TIME_ASSUMED_TEXT = '`filter_by` não informado com `date_type="solved_in_time"` — assumiu `filter_by="closed"`.';
+
+async function renderEmptyGroupBy({ api, filters, filtersBlock, unitLabel, dtSuffix, filterByAssumed, assumedText = SOLVED_IN_TIME_ASSUMED_TEXT, v }) {
   const diagFilters = { ...filters };
   delete diagFilters.group_by;
   const diagText = await diagnoseZero({ api, filters: diagFilters, verbosity: v });
@@ -564,7 +581,7 @@ async function renderEmptyGroupBy({ api, filters, filtersBlock, unitLabel, dtSuf
   let out = `**📊 Contagem por ${unitLabel}**${dtSuffix}\n\n`;
   if (filtersBlock) out += `${filtersBlock}\n`;
   if (filterByAssumed) {
-    out += `**⚠️ Suposição de status:** \`filter_by\` não informado com \`date_type="solved_in_time"\` — assumiu \`filter_by="closed"\`.\n\n`;
+    out += `**⚠️ Suposição de status:** ${assumedText}\n\n`;
   }
   out += `Nenhum ticket no período/filtros informados.`;
   if (diagText) out += `\n\n${diagText}`;
@@ -672,6 +689,81 @@ async function renderCatalogGroupBy({ api, filters, group_by, catalog_query, ser
   return renderGroupByResponse({ api, response, filters, filterWarnings: [...filterWarnings, ...counted.warnings], group_by, ...rest });
 }
 
+/**
+ * group_by de SLA so conta FECHADOS: a listagem tambem da veredito para cancelados (que o
+ * relatorio "Cumprimento SLA" exclui) e, para abertos, o veredito nao e final. Erro local,
+ * sem chamar a API. filter_by omitido → assume "closed" (com aviso). is_closed=true = "closed".
+ */
+function slaGroupByStatusError(groupBy, filterBy, isClosed) {
+  const status = filterBy || (isClosed === false ? 'open' : null);
+  if (!status || status === 'closed') return null;
+  const hint = status === 'open'
+    ? `Para SLA de tickets ABERTOS (em risco ou já vencido), use \`sla_expiring_before\` (ex.: fim do dia de hoje), sem group_by de SLA.`
+    : `Chame de novo sem \`filter_by\` (o MCP assume "closed") ou com \`filter_by="closed"\`.`;
+  return errorResponse(
+    `**❌ group_by="${groupBy}" conta só tickets fechados**\n\n` +
+    `O cumprimento de SLA vale para tickets FECHADOS (cancelados ficam fora, como no relatório "Cumprimento SLA" do TiFlux); \`filter_by="${status}"\` não combina com ele.\n\n` +
+    `**Como resolver:** ${hint}`
+  );
+}
+
+function readGroupByNotes({ filterByAssumed, dateTypeAssumed, slaGroupBy }) {
+  const notes = [];
+  if (filterByAssumed) {
+    notes.push(slaGroupBy
+      ? '⚠️ Suposição: `filter_by` não informado — assumiu `filter_by="closed"` (o cumprimento de SLA conta só fechados).'
+      : '⚠️ Suposição de status: `filter_by` não informado com `date_type="solved_in_time"` — assumiu `filter_by="closed"`. Use `filter_by="all"` para incluir cancelados.');
+  }
+  if (dateTypeAssumed) {
+    notes.push('⚠️ Suposição: `date_type` não informado — assumiu `date_type="solved_in_time"` (período pela data de fechamento, como o relatório "Cumprimento SLA").');
+  }
+  return notes;
+}
+
+const OPEN_ONLY_REQUESTOR_WARNING = 'Contou só tickets ABERTOS (sem `filter_by`). Para contar os fechados também, chame de novo com `filter_by="all"` (ou o status desejado).';
+
+/**
+ * group_by de SLA (sla/responsible,sla/desk,sla) e de solicitante (requestor): o MCP le os
+ * tickets do recorte (recorteReader.js) e conta, sem mandar o group_by a API.
+ */
+async function renderReadGroupBy({ api, filters, group_by, filterWarnings, deadlineMs, filterEntries, date_type, filterByAssumed, dateTypeAssumed, openOnlyDefault, v, verbosityExplicit }) {
+  const slaGroupBy = isSlaGroupBy(group_by);
+  const counted = slaGroupBy
+    ? await computeSlaCompliance({ api, filters, groupBy: group_by, deadlineMs })
+    : await countRequestors({ api, filters, deadlineMs });
+  if (counted.error) return counted.response;
+  const read = slaGroupBy ? counted.total.closed : counted.total;
+  // Nada lido E leitura que falhou: "nenhum ticket" seria falso.
+  if (read === 0 && counted.incomplete) {
+    return errorResponse(
+      `**❌ Não foi possível calcular o ${groupByLabel(group_by)}**\n\n` +
+      counted.warnings.map(w => `⚠️ ${w}`).join('\n') +
+      `\n\n*Chame de novo em instantes ou encurte o período.*`
+    );
+  }
+  // Sem filter_by (e fora de solved_in_time) a API devolve so ABERTOS: o aviso diz como contar fechados.
+  const openOnlyWarning = openOnlyDefault ? [OPEN_ONLY_REQUESTOR_WARNING] : [];
+  const warningLines = [...openOnlyWarning, ...filterWarnings, ...counted.warnings].map(w => `⚠️ ${w}`).join('\n');
+  const filtersBlock = [renderAppliedFilters(filterEntries, v), warningLines].filter(Boolean).join('\n');
+  if (read === 0) {
+    const axis = date_type === 'created_at' ? 'criação' : 'fechamento';
+    const dtSuffix = slaGroupBy ? ` (data de ${axis})` : '';
+    const assumedText = slaGroupBy
+      ? `\`filter_by\` não informado — assumiu \`filter_by="closed"\` (o cumprimento de SLA conta só fechados).`
+      : undefined;
+    return renderEmptyGroupBy({ api, filters, filtersBlock, unitLabel: groupByLabel(group_by), dtSuffix, filterByAssumed, assumedText, v });
+  }
+  const notes = readGroupByNotes({ filterByAssumed, dateTypeAssumed, slaGroupBy });
+  if (slaGroupBy) {
+    return textResponse(renderSlaCompliance({
+      groupBy: group_by, total: counted.total, rows: counted.rows, dateType: date_type, filtersBlock, notes, v, verbosityExplicit
+    }));
+  }
+  return textResponse(renderRequestors({
+    rows: counted.rows, unique: counted.unique, none: counted.none, total: counted.total, filtersBlock, notes, v, verbosityExplicit
+  }));
+}
+
 async function execute(args, { api, verbosity, verbosityExplicit, deadlineMs }) {
   // Verbosidade base (sem compact automatico): group_by, lista vazia e erros.
   // O compact automatico (F4) e decidido apos o fetch, pela quantidade de itens.
@@ -738,10 +830,20 @@ async function execute(args, { api, verbosity, verbosityExplicit, deadlineMs }) 
       `*Para filtrar sem mesa, use stage_ids com os IDs exatos (via search_stage).*`
     );
   }
-  // group_by de catalogo: contado pelo MCP, exige uma mesa (antes de qualquer chamada).
+  // group_by contado pelo MCP (catalogo, SLA, solicitante): nao vai a API. O de catalogo
+  // exige uma mesa (antes de qualquer chamada); os de SLA so contam fechados.
   const clientSideGroupBy = isClientSideGroupBy(group_by);
-  const catalogDeskError = clientSideGroupBy ? catalogGroupByDeskError(desk_ids, desk_name, group_by) : null;
+  const catalogGroupBy = isCatalogGroupBy(group_by);
+  const catalogDeskError = catalogGroupBy ? catalogGroupByDeskError(desk_ids, desk_name, group_by) : null;
   if (catalogDeskError) return catalogDeskError;
+  const slaGroupBy = isSlaGroupBy(group_by);
+  if (slaGroupBy) {
+    const slaStatusError = slaGroupByStatusError(group_by, filter_by, is_closed);
+    if (slaStatusError) return slaStatusError;
+  }
+  // SLA sem date_type: o periodo e pela data de FECHAMENTO, como o relatorio "Cumprimento SLA".
+  const dateTypeAssumed = slaGroupBy && !date_type;
+  const effectiveDateType = dateTypeAssumed ? 'solved_in_time' : date_type;
 
   // search curto ("ab") casa com quase tudo (titulo, cliente, mesa, numero...): so conta
   // como recorte forte a partir de 3 caracteres. Mais curto continua valido junto com a
@@ -781,7 +883,7 @@ async function execute(args, { api, verbosity, verbosityExplicit, deadlineMs }) 
   // --- Guard-rail: date_type='solved_in_time' x status incompativel ---
   // Feito ANTES dos resolvers para nao gastar chamadas API com filtros contraditorios.
   let filterByAssumed = false;
-  if (date_type === 'solved_in_time') {
+  if (effectiveDateType === 'solved_in_time') {
     const incompatibleFilterBy = filter_by === 'open';
     const incompatibleIsClosed = is_closed === false; // explicit false (not undefined)
     if (incompatibleFilterBy || incompatibleIsClosed) {
@@ -798,6 +900,9 @@ async function execute(args, { api, verbosity, verbosityExplicit, deadlineMs }) 
       // Nenhum filtro de status informado: assume 'closed' e anuncia no retorno.
       filterByAssumed = true;
     }
+  } else if (slaGroupBy && !filter_by && is_closed === undefined) {
+    // SLA com date_type="created_at" explicito: continua contando so fechados.
+    filterByAssumed = true;
   }
 
   // effectiveFilterBy: o filter_by efetivo que vai para a API e para o eco de filtros.
@@ -864,7 +969,7 @@ async function execute(args, { api, verbosity, verbosityExplicit, deadlineMs }) 
     let catalogWarning = null;
 
     // No group_by de catalogo, catalog_query filtra os tickets lidos (catalogGroupBy.js).
-    if (catalog_query && !clientSideGroupBy) {
+    if (catalog_query && !catalogGroupBy) {
       if (!finalDeskId) {
         return errorResponse(
           `**❌ catalog_query requer mesa**\n\n` +
@@ -900,7 +1005,7 @@ async function execute(args, { api, verbosity, verbosityExplicit, deadlineMs }) 
     // Enforce o contrato da API /tickets (max 15 IDs, sem duplicados) tanto para
     // catalog_query expandido quanto para services_catalogs_item_ids cru. Enviar >15
     // resultaria em 422 (erro 42201); aqui cortamos com aviso honesto ao usuario.
-    if (finalCatalogItemIds && !clientSideGroupBy) {
+    if (finalCatalogItemIds && !catalogGroupBy) {
       const { ids, capped, total } = capFilterIds(finalCatalogItemIds);
       finalCatalogItemIds = ids;
       if (capped) {
@@ -994,14 +1099,14 @@ async function execute(args, { api, verbosity, verbosityExplicit, deadlineMs }) 
     const finalLimit = clampListLimit(limit);
     if (finalRequestorIds) filters.requestor_ids = finalRequestorIds;
     if (finalRequestorEmail) filters.requestor_email = finalRequestorEmail;
-    if (finalCatalogItemIds && !clientSideGroupBy) filters.services_catalogs_item_ids = finalCatalogItemIds;
+    if (finalCatalogItemIds && !catalogGroupBy) filters.services_catalogs_item_ids = finalCatalogItemIds;
     if (finalPriorityIds) filters.priority_ids = finalPriorityIds;
     if (offset) filters.offset = parseInt(offset);
     if (finalLimit) filters.limit = finalLimit;
     if (is_closed !== undefined) filters.is_closed = is_closed;
     // effectiveFilterBy pode ser 'closed' (assumido) ou o filter_by original
     if (effectiveFilterBy) filters.filter_by = effectiveFilterBy;
-    if (date_type) filters.date_type = date_type;
+    if (effectiveDateType) filters.date_type = effectiveDateType;
     if (group_by && !clientSideGroupBy) filters.group_by = group_by;
     if (sla_expiring_before) filters.sla_expiring_before = sla_expiring_before;
     if (start_datetime) filters.start_datetime = start_datetime;
@@ -1012,7 +1117,7 @@ async function execute(args, { api, verbosity, verbosityExplicit, deadlineMs }) 
     if (update_end_datetime) filters.update_end_datetime = update_end_datetime;
 
     // No group_by de catalogo, catalog_query sem IDs nao vira lista de IDs: o eco diz o recorte.
-    const catalogEntryIds = finalCatalogItemIds || (clientSideGroupBy && catalog_query ? 'itens que casam' : null);
+    const catalogEntryIds = finalCatalogItemIds || (catalogGroupBy && catalog_query ? 'itens que casam' : null);
     // Entradas de filtros compartilhadas entre todos os caminhos de saida
     const filterEntries = buildFilterEntries({
       finalDeskIds, resolvedDeskInfo,
@@ -1023,13 +1128,21 @@ async function execute(args, { api, verbosity, verbosityExplicit, deadlineMs }) 
       finalCatalogItemIds: catalogEntryIds, catalog_query,
       finalPriorityIds, priority_name,
       effectiveFilterBy, filterByAssumed, is_closed, filter_by,
-      date_type, start_datetime, end_datetime,
+      date_type: effectiveDateType, dateTypeAssumed, start_datetime, end_datetime,
       group_by, sla_expiring_before,
       search, update_start_datetime, update_end_datetime,
       created_by_way_of
     });
 
-    if (clientSideGroupBy) {
+    if (slaGroupBy || group_by === 'requestor') {
+      return await renderReadGroupBy({
+        api, filters, group_by, filterWarnings, deadlineMs, filterEntries,
+        date_type: effectiveDateType, filterByAssumed, dateTypeAssumed, v, verbosityExplicit,
+        openOnlyDefault: group_by === 'requestor' && !effectiveFilterBy && is_closed === undefined
+      });
+    }
+
+    if (catalogGroupBy) {
       return await renderCatalogGroupBy({
         api, filters, group_by, catalog_query, services_catalogs_item_ids: finalCatalogItemIds,
         filterWarnings, deadlineMs, filterEntries, date_type, start_datetime, end_datetime, filterByAssumed, v, verbosityExplicit

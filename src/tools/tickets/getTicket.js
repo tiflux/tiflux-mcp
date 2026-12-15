@@ -114,7 +114,7 @@ function richDescription(ticket, now = Date.now()) {
 
 const schema = {
   name: 'get_ticket',
-  description: 'Buscar um ticket específico no TiFlux pelo número. Retorna informações completas incluindo: hierarquia (ticket pai e tickets filhos/desdobramentos), solicitante e criador (Solicitante é para quem o ticket foi aberto. "Criado por" é o usuário que o registrou, com o nome quando o usuário da chave pode consultar usuários (senão sai "ID n"), e o canal vem em "via", ex.: "Criado por: Ana (via Whatsapp)"; para "quem abriu o ticket?" responda com Criado por), resumo de checklists (com aviso se bloqueiam o fechamento), status (ID e nome), prioridade (ID e nome), mesa (ID e nome), estágio (ID, nome e emoji indicator), catálogo de serviços (item ID/nome, área e catálogo), responsável (ID, nome e email), cliente (ID, nome e status), seguidores, horas trabalhadas, SLA (status detalhado, incluindo "Fechado em" com data/hora de fechamento em horário de Brasília e "Resolvido no prazo" quando o ticket está fechado; em ticket aberto, "SLA de atendimento"/"SLA de resolução" mostram o estado atual — no prazo ou estourado), equipamento vinculado, feedback/avaliação, URLs (interna e externa) campos personalizados opcionais e, em tickets antigos, os \"Campos do catálogo (formato antigo)\". A descrição sai em Markdown (sem HTML), cortada em 8.000 caracteres com aviso e a URL interna; link de imagem ou anexo com validade vencida (ex.: arquivos do chat de origem) sai marcado "(link vencido em DD/MM/AAAA HH:MM)", com aviso no fim da descrição: não tente outro link, oriente abrir o ticket no TiFlux; \"Última resposta\" sai como atendente/cliente. Datas e horas (criação, atualização, expirações de SLA e fechamento) em horário de Brasília (no compact, ISO com offset -03:00). No compact, os prazos saem rotulados: "Resolução vence" e "Atendimento vence" (com no prazo/estourado), "Prazo do estágio" e "SLA pausado". "Protocolo" não existe na API: o número que o cliente chama de protocolo costuma ser o número do ticket (use aqui) ou o ID de um chat (tente get_chat); se não achar, busque com list_tickets search.',
+  description: 'Buscar um ticket específico no TiFlux pelo número. Retorna informações completas incluindo: hierarquia (ticket pai e tickets filhos/desdobramentos), solicitante e criador (Solicitante é para quem o ticket foi aberto. "Criado por" é o usuário que o registrou, com o nome quando o usuário da chave pode consultar usuários (senão sai "ID n"), e o canal vem em "via", ex.: "Criado por: Ana (via Whatsapp)"; para "quem abriu o ticket?" responda com Criado por), resumo de checklists (com aviso se bloqueiam o fechamento), status (ID e nome), prioridade (ID e nome), mesa (ID e nome), estágio (ID, nome e emoji indicator), catálogo de serviços (item ID/nome, área e catálogo), responsável (ID, nome e email), cliente (ID, nome e status), seguidores, horas trabalhadas, SLA (status detalhado, incluindo "Fechado em" com data/hora de fechamento em horário de Brasília e "SLA de solução: cumprido/não cumprido" quando o ticket está fechado (cumprido = dentro do prazo); em ticket aberto, "SLA de atendimento"/"SLA de resolução" mostram o estado atual — no prazo ou estourado), equipamento vinculado, feedback/avaliação, URLs (interna e externa) campos personalizados opcionais e, em tickets antigos, os \"Campos do catálogo (formato antigo)\". A descrição sai em Markdown (sem HTML), cortada em 8.000 caracteres com aviso e a URL interna; link de imagem ou anexo com validade vencida (ex.: arquivos do chat de origem) sai marcado "(link vencido em DD/MM/AAAA HH:MM)", com aviso no fim da descrição: não tente outro link, oriente abrir o ticket no TiFlux; \"Última resposta\" sai como atendente/cliente. Datas e horas (criação, atualização, expirações de SLA e fechamento) em horário de Brasília (no compact, ISO com offset -03:00). No compact, os prazos saem rotulados: "Resolução vence" e "Atendimento vence" (com no prazo/estourado), "Prazo do estágio" e "SLA pausado". "Protocolo" não existe na API: o número que o cliente chama de protocolo costuma ser o número do ticket (use aqui) ou o ID de um chat (tente get_chat); se não achar, busque com list_tickets search.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -127,16 +127,22 @@ const schema = {
 };
 
 // Fechado (compact): só aparece quando o ticket tem data de fechamento (solved_in_time,
-// gravada tambem ao cancelar; some ao reabrir). Sub-campo ausente (no prazo /
+// gravada tambem ao cancelar; some ao reabrir). Sub-campo ausente (SLA de solução /
 // resolução) e simplesmente omitido — nao quebra a linha. Extraido de formatTicket
 // para nao inflar a complexidade cognitiva da funcao (Sonar S3776, PR #96).
+// Veredito FINAL de ticket fechado nos termos do produto (relatorio "Cumprimento SLA"):
+// cumprido/não cumprido. Os rotulos de ticket ABERTO (no prazo/estourado) nao mudam aqui:
+// o Assistente IA os le por texto (troca combinada com ele, pedido P5 da spec
+// 2026-12-14-cumprimento-sla-por-responsavel-e-solicitantes).
+const closedVerdict = (ok) => (ok ? 'cumprido' : 'não cumprido');
+
 function closedCompactLine(ticket) {
   const solvedInTime = ticket.sla_info?.solved_in_time;
   if (solvedInTime === null || solvedInTime === undefined) return '';
   let line = `Fechado: ${dateTime(solvedInTime, 'compact')}`;
   const attendSlaSolution = ticket.sla_info?.attend_sla_solution;
   if (attendSlaSolution !== null && attendSlaSolution !== undefined) {
-    line += ` · no prazo: ${attendSlaSolution ? 'sim' : 'não'}`;
+    line += ` · SLA de solução: ${closedVerdict(attendSlaSolution)}`;
   }
   if (ticket.closed_ticket_total_spent_solving) {
     line += ` · resolução: ${ticket.closed_ticket_total_spent_solving}`;
@@ -150,7 +156,7 @@ const slaVerdict = (ok) => (ok ? 'no prazo' : 'estourado');
 // attend_sla e attend_sla_solution sao "vivos" na API: sem primeiro atendimento /
 // sem fechamento, comparam NOW() com a expiracao — true = ainda no prazo, vira false
 // quando estoura, mesmo sem movimento no ticket. So viram resultado final depois do
-// evento. Por isso o rotulo "Resolvido no prazo" so vale com solved_in_time; em aberto
+// evento. Por isso o veredito "SLA de solução: cumprido/não cumprido" so vale com solved_in_time; em aberto
 // o valor e o estado atual do SLA. null (mesa sem SLA ou cancelado) = linha omitida.
 function attendSlaLine(sla) {
   return isSet(sla.attend_sla) ? `  • SLA de atendimento: ${slaVerdict(sla.attend_sla)}\n` : '';
@@ -163,7 +169,7 @@ function solutionSlaLines(sla) {
   if (isSet(sla.solved_in_time)) {
     let out = `  • Fechado em: ${dateTime(sla.solved_in_time, 'rich')}\n`;
     if (isSet(sla.attend_sla_solution)) {
-      out += `  • Resolvido no prazo: ${sla.attend_sla_solution ? 'Sim' : 'Não'}\n`;
+      out += `  • SLA de solução: ${closedVerdict(sla.attend_sla_solution)}\n`;
     }
     return out;
   }
