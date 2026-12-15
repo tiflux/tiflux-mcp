@@ -36,14 +36,29 @@
  * Com `expected_updated_at` e o `updated_at` atual mais novo → recusa sem PUT
  * (outra edicao entrou depois da leitura). Sem o parametro, segue e mostra
  * "Versao anterior: atualizada em ..." na confirmacao. Custo: +1 GET.
+ *
+ * Incluir/tirar vinculos sem apagar o resto (spec 2026-12-14, vinculos): os
+ * parametros add_/remove_ (clientes, grupos de atendentes, itens de catalogo)
+ * sao mesclados no slice sobre o GET acima: lista final = (atual ∪ add) − remove,
+ * enviada no campo da API (client_ids etc.), que SUBSTITUI a lista. Sem chamada a
+ * mais. Se so vieram add/remove e nada muda, o PUT nao e feito (sem nova versao
+ * nem updated_at novo).
+ * Concorrencia: a API NAO muda o updated_at num PUT que so altera vinculos
+ * (client_ids, technical_group_ids, services_catalogs_item_ids; conferido ao vivo
+ * em 2026-12-15). Logo, expected_updated_at so detecta mudancas que movem o
+ * updated_at (titulo, corpo, visibilidade, publicacao): vinculos alterados por
+ * outra pessoa entre a leitura dela e esta gravacao NAO sao detectados e podem ser
+ * sobrescritos (o PUT leva a lista lida no GET). add_/remove_ reduzem a janela ao
+ * intervalo GET→PUT, mas nao a eliminam.
  */
 
 const { textResponse } = require('../_shared/response');
 const { errorResponse, apiFailureResponse, toolErrorResponse, withValidationResponse } = require('../_shared/errors');
-const { requireIntField, REQUIRED_FIELD_HINTS } = require('../_shared/validators');
+const { requireIntField, parseIntStrict, REQUIRED_FIELD_HINTS } = require('../_shared/validators');
 const { markdownToHtml } = require('../_shared/markdownToHtml');
 const { dateTime } = require('../_shared/format');
 const { ValidationError } = require('../_shared/validators');
+const { idList } = require('./knowledgeFolderNames');
 
 const UPDATABLE_FIELDS = [
   'title',
@@ -55,6 +70,97 @@ const UPDATABLE_FIELDS = [
   'knowledge_folder_ids',
   'services_catalogs_item_ids'
 ];
+
+/**
+ * Vinculos que aceitam add_/remove_. `line` e o rotulo da linha de estado na
+ * resposta (mesmo texto do get_knowledge); `diff` o da linha de diferenca.
+ */
+const LINKS = [
+  { field: 'client_ids', line: 'Clientes com acesso', diff: 'Clientes', noun: 'clientes' },
+  { field: 'technical_group_ids', line: 'Grupos de atendentes com acesso', diff: 'Grupos de atendentes', noun: 'grupos de atendentes' },
+  { field: 'services_catalogs_item_ids', line: 'Itens de catálogo vinculados', diff: 'Itens de catálogo', noun: 'itens de catalogo' }
+];
+
+/** add_/remove_ que exigem artigo privado (a API recusa vinculo de acesso em artigo publico). */
+const ACCESS_FIELDS = new Set(['client_ids', 'technical_group_ids']);
+
+/**
+ * Le um parametro add_/remove_: undefined se ausente; senao array de inteiros sem
+ * repeticao (parseIntStrict em cada item).
+ */
+function parseIdArray(args, key) {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) {
+    throw new ValidationError(`${key} deve ser uma lista de IDs (ex.: [163])`, {
+      hint: `Envie ${key} como array de inteiros, mesmo com um ID so.`
+    });
+  }
+  return [...new Set(value.map((id, i) => parseIntStrict(id, `${key}[${i}]`, { hint: `Cada item de ${key} precisa ser um ID inteiro.` })))];
+}
+
+/** IDs sem '#'; vazio → nenhum; acima de 50, aviso de lista incompleta (idList, igual ao get_knowledge). */
+function plainIds(ids, field) {
+  return idList(ids, String, field);
+}
+
+function hashIds(ids) {
+  return ids.map(id => `#${id}`).join(', ');
+}
+
+/** IDs numericos sem repeticao (a API pode devolver string ou duplicado). */
+function asIdArray(value) {
+  return Array.isArray(value) ? [...new Set(value.map(Number))] : [];
+}
+
+/** `+3 · −2`; sem diferenca → `sem mudanca`. */
+function diffText(before, after) {
+  const beforeSet = new Set(before);
+  const afterSet = new Set(after);
+  const parts = [
+    ...after.filter(id => !beforeSet.has(id)).map(id => `+${id}`),
+    ...before.filter(id => !afterSet.has(id)).map(id => `−${id}`)
+  ];
+  return parts.length > 0 ? parts.join(' · ') : 'sem mudanca';
+}
+
+function sameIds(a, b) {
+  if (a.length !== b.length) return false;
+  const set = new Set(a);
+  return b.every(id => set.has(id));
+}
+
+/**
+ * Guards locais dos add_/remove_, antes de qualquer chamada. Devolve a mensagem
+ * de erro ou null.
+ */
+function linkOpsConflict(knowledge_id, args, ops, body) {
+  for (const { field } of LINKS) {
+    const op = ops[field];
+    if (!op) continue;
+    if (body[field] !== undefined) {
+      return `**Erro: ${field} junto com add_${field}/remove_${field} no conhecimento #${knowledge_id}**\n\n` +
+        `Use um ou outro: ${field} SUBSTITUI a lista inteira; add_${field}/remove_${field} incluem ou tiram so alguns, mantendo os demais.\n\n` +
+        '*Nada foi gravado. Corrija os parametros e tente novamente.*';
+    }
+    const both = (op.add || []).filter(id => (op.remove || []).includes(id));
+    if (both.length > 0) {
+      return `**Erro: o mesmo ID em add_${field} e remove_${field} no conhecimento #${knowledge_id}**\n\n` +
+        `IDs repetidos: ${hashIds(both)}. Informe cada ID so em uma das listas.\n\n` +
+        '*Nada foi gravado. Corrija os parametros e tente novamente.*';
+    }
+  }
+  return null;
+}
+
+function publicAddConflict(knowledge_id, ops, reason) {
+  const fields = [...ACCESS_FIELDS].filter(f => ops[f]?.add?.length > 0).map(f => `add_${f}`);
+  if (fields.length === 0) return null;
+  return `**Erro: ${fields.join(' e ')} em artigo que fica publico (conhecimento #${knowledge_id})**\n\n` +
+    `${reason} Clientes e grupos de atendentes so podem ser vinculados a artigo privado. ` +
+    'Para liberar o acesso, mande private: true junto.\n\n' +
+    '*Nada foi gravado.*';
+}
 
 /**
  * Normaliza `private` para booleano estrito antes dos guards.
@@ -84,8 +190,12 @@ const schema = {
     'Apenas os campos informados sao atualizados — campos omitidos permanecem inalterados. ' +
     'Requer a permissao "Gerenciar conhecimento". ' +
     'ATENCAO: enviar o campo description cria uma nova versao do artigo (segundo o contrato da API, apenas as 10 ultimas versoes sao retidas). ' +
-    'Para nao sobrescrever a edicao de outra pessoa: leia o artigo com get_knowledge e passe expected_updated_at com o valor que ele mostra (copie como esta, com o fuso); se outra gravacao mudou o artigo depois da sua leitura (outra atualizacao via API ou publicacao), o MCP recusa e pede para reler. A conferencia e feita logo antes de gravar (melhor esforco: uma gravacao no mesmo instante ainda passa). Rascunho/autosave da versao atual na tela NAO e detectado. ' +
-    'knowledge_folder_ids SUBSTITUI as pastas do artigo: mande a lista completa (as atuais + a nova).',
+    'Para nao sobrescrever a edicao de outra pessoa: leia o artigo com get_knowledge e passe expected_updated_at com o valor que ele mostra (copie como esta, com o fuso); se outra gravacao mudou o artigo depois da sua leitura (outra atualizacao via API ou publicacao), o MCP recusa e pede para reler. A conferencia e feita logo antes de gravar (melhor esforco: uma gravacao no mesmo instante ainda passa). Rascunho/autosave da versao atual na tela NAO e detectado. Mudanca so de vinculos (clientes, grupos, itens de catalogo) feita por outra pessoa tambem NAO e detectada: a API nao muda a data de atualizacao nesse caso. ' +
+    'knowledge_folder_ids SUBSTITUI as pastas do artigo: mande a lista completa (as atuais + a nova). ' +
+    'client_ids, technical_group_ids e services_catalogs_item_ids tambem SUBSTITUEM a lista inteira: prefira add_*/remove_*, principalmente se a lista mostrada estiver marcada como LISTA INCOMPLETA. ' +
+    'Para liberar o artigo para mais um cliente/grupo ou ligar mais um item de catalogo, use add_client_ids/add_technical_group_ids/add_services_catalogs_item_ids: nao apaga os que ja estao. Para tirar so alguns, use remove_*. ' +
+    'Clientes e grupos so valem em artigo privado: em artigo publico, mande private: true junto com add_client_ids/add_technical_group_ids. ' +
+    'Se o pedido nao muda nada (ID ja vinculado, ou remocao de ID que nao estava), o MCP nao grava e responde "nada mudou".',
   inputSchema: {
     type: 'object',
     properties: {
@@ -119,14 +229,14 @@ const schema = {
         type: 'array',
         items: { type: 'number' },
         description:
-          'Substitui os clientes vinculados ao artigo. Array vazio remove todos. ' +
+          'SUBSTITUI a lista inteira de clientes com acesso ao artigo; para incluir ou tirar so alguns, use add_client_ids/remove_client_ids. Array vazio remove todos. ' +
           'So aplicavel a artigos privados — enviar junto com private: false retorna erro.'
       },
       technical_group_ids: {
         type: 'array',
         items: { type: 'number' },
         description:
-          'Substitui os grupos tecnicos vinculados ao artigo. Array vazio remove todos. ' +
+          'SUBSTITUI a lista inteira de grupos de atendentes com acesso ao artigo; para incluir ou tirar so alguns, use add_technical_group_ids/remove_technical_group_ids. Array vazio remove todos. ' +
           'So aplicavel a artigos privados — enviar junto com private: false retorna erro.'
       },
       knowledge_folder_ids: {
@@ -145,7 +255,37 @@ const schema = {
       services_catalogs_item_ids: {
         type: 'array',
         items: { type: 'number' },
-        description: 'Substitui os itens de catalogo de servicos vinculados ao artigo. Array vazio remove todos.'
+        description: 'SUBSTITUI a lista inteira de itens de catalogo de servicos vinculados ao artigo; para incluir ou tirar so alguns, use add_services_catalogs_item_ids/remove_services_catalogs_item_ids. Array vazio remove todos.'
+      },
+      add_client_ids: {
+        type: 'array',
+        items: { type: 'number' },
+        description: 'Clientes a INCLUIR no acesso ao artigo, mantendo os que ja estao (ID via search_client). So em artigo privado: se o artigo e publico, mande private: true junto. Nao use junto com client_ids.'
+      },
+      remove_client_ids: {
+        type: 'array',
+        items: { type: 'number' },
+        description: 'Clientes a TIRAR do acesso ao artigo, mantendo os demais. Nao use junto com client_ids.'
+      },
+      add_technical_group_ids: {
+        type: 'array',
+        items: { type: 'number' },
+        description: 'Grupos de atendentes a INCLUIR no acesso ao artigo, mantendo os que ja estao (ID via list_technical_groups). So em artigo privado: se o artigo e publico, mande private: true junto. Nao use junto com technical_group_ids.'
+      },
+      remove_technical_group_ids: {
+        type: 'array',
+        items: { type: 'number' },
+        description: 'Grupos de atendentes a TIRAR do acesso ao artigo, mantendo os demais. Nao use junto com technical_group_ids.'
+      },
+      add_services_catalogs_item_ids: {
+        type: 'array',
+        items: { type: 'number' },
+        description: 'Itens de catalogo a VINCULAR ao artigo, mantendo os que ja estao (ID via search_catalog_item). Vale para artigo publico ou privado. Nao use junto com services_catalogs_item_ids.'
+      },
+      remove_services_catalogs_item_ids: {
+        type: 'array',
+        items: { type: 'number' },
+        description: 'Itens de catalogo a DESVINCULAR do artigo, mantendo os demais. Nao use junto com services_catalogs_item_ids.'
       }
     },
     required: ['knowledge_id']
@@ -193,6 +333,91 @@ function updateFailure(knowledge_id, response) {
   return apiFailureResponse(variant.title, response, variant.tail);
 }
 
+/** add_/remove_ por vinculo: { client_ids: { add, remove } } (so os informados). */
+function parseLinkOps(args) {
+  const ops = {};
+  for (const { field } of LINKS) {
+    const add = parseIdArray(args, `add_${field}`);
+    const remove = parseIdArray(args, `remove_${field}`);
+    if (add !== undefined || remove !== undefined) ops[field] = { add, remove };
+  }
+  return ops;
+}
+
+/**
+ * Mescla os add_/remove_ sobre o estado atual (GET). Escreve em `body` so os
+ * campos cuja lista muda e devolve o relatorio por vinculo, ou `{ missing }` se a
+ * API nao devolveu a lista atual (mesclar sobre "nada" apagaria os vinculos).
+ */
+function mergeLinkOps(ops, currentData, body, tornandoPublico) {
+  const report = {};
+  for (const { field } of LINKS) {
+    const op = ops[field];
+    if (!op) continue;
+    // private: false zera clientes e grupos na API: o remove nao tem o que fazer.
+    if (tornandoPublico && ACCESS_FIELDS.has(field)) continue;
+    if (!Array.isArray(currentData?.[field])) return { missing: field };
+    const before = asIdArray(currentData[field]);
+    const beforeSet = new Set(before);
+    const add = op.add || [];
+    const remove = op.remove || [];
+    const removeSet = new Set(remove);
+    const after = [...before, ...add.filter(id => !beforeSet.has(id))].filter(id => !removeSet.has(id));
+    report[field] = {
+      before,
+      after,
+      alreadyLinked: add.filter(id => beforeSet.has(id)),
+      notLinked: remove.filter(id => !beforeSet.has(id))
+    };
+    if (!sameIds(before, after)) body[field] = after;
+  }
+  return { report };
+}
+
+function skippedOpsLines(report) {
+  const lines = [];
+  for (const { field, noun } of LINKS) {
+    const r = report[field];
+    if (!r) continue;
+    if (r.alreadyLinked.length > 0) lines.push(`- ${noun[0].toUpperCase()}${noun.slice(1)} que ja estavam vinculados: ${hashIds(r.alreadyLinked)}`);
+    if (r.notLinked.length > 0) lines.push(`- ${noun[0].toUpperCase()}${noun.slice(1)} que nao estavam vinculados (remocao ignorada): ${hashIds(r.notLinked)}`);
+  }
+  return lines;
+}
+
+function nothingChangedResponse(knowledge_id, report) {
+  const lines = skippedOpsLines(report);
+  return textResponse(
+    `**Conhecimento #${knowledge_id}: nada mudou**\n\n` +
+    'Os vinculos pedidos ja estavam assim. Nada foi gravado (sem nova versao; a data de atualizacao continua a mesma).\n' +
+    (lines.length > 0 ? `\n${lines.join('\n')}\n` : '') +
+    '\n*Use get_knowledge para ver os vinculos atuais.*'
+  );
+}
+
+/** Estado final de um vinculo: resposta da API, senao o que foi enviado, senao o lido no GET. */
+function finalIds(field, k, body, currentData) {
+  if (Array.isArray(k[field])) return asIdArray(k[field]);
+  if (Array.isArray(body[field])) return asIdArray(body[field]);
+  return asIdArray(currentData?.[field]);
+}
+
+function linkLines(k, body, currentData, args, report) {
+  const touched = LINKS.filter(({ field }) => args[field] !== undefined || report[field]);
+  let text = '';
+  for (const { field, line } of LINKS) {
+    // Vinculo nao tocado: so o que a API devolveu (comportamento anterior).
+    const ids = touched.length > 0 ? finalIds(field, k, body, currentData) : asIdArray(k[field]);
+    // Linhas antigas: so com IDs. Vinculo tocado: as tres aparecem, mesmo vazias.
+    if (touched.length > 0 || ids.length > 0) text += `**${line}:** ${plainIds(ids, field)}\n`;
+  }
+  for (const { field, diff } of touched) {
+    const before = asIdArray(currentData?.[field]);
+    text += `**${diff}:** ${diffText(before, finalIds(field, k, body, currentData))}\n`;
+  }
+  return text;
+}
+
 async function execute(args, { api }) {
   const knowledge_id = requireIntField(args, 'knowledge_id', null, { hint: REQUIRED_FIELD_HINTS.knowledge_id });
 
@@ -209,16 +434,22 @@ async function execute(args, { api }) {
       }
     }
   }
+  const ops = parseLinkOps(args);
+  const hasOps = Object.keys(ops).length > 0;
 
   // Guard 1: nenhum campo para atualizar
-  if (Object.keys(body).length === 0) {
+  if (Object.keys(body).length === 0 && !hasOps) {
     return errorResponse(
       `**Erro: nenhum campo para atualizar o conhecimento #${knowledge_id}**\n\n` +
       `Informe ao menos um campo: title, description, private, tags, client_ids, ` +
-      `technical_group_ids, knowledge_folder_ids ou services_catalogs_item_ids.\n\n` +
+      `technical_group_ids, knowledge_folder_ids, services_catalogs_item_ids ou add_*/remove_*.\n\n` +
       `*Use get_knowledge para ver o estado atual antes de atualizar.*`
     );
   }
+
+  // Guards dos add_/remove_: lista inteira junto, mesmo ID nas duas listas.
+  const opsConflict = linkOpsConflict(knowledge_id, args, ops, body);
+  if (opsConflict) return errorResponse(opsConflict);
 
   // Guard 2: conflito publico x vinculos
   const tornandoPublico = body.private === false;
@@ -232,6 +463,10 @@ async function execute(args, { api }) {
       `nao informe client_ids ou technical_group_ids junto com private: false.\n\n` +
       `*Corrija os parametros e tente novamente.*`
     );
+  }
+  if (tornandoPublico) {
+    const conflict = publicAddConflict(knowledge_id, ops, 'Voce mandou private: false (torna o artigo publico).');
+    if (conflict) return errorResponse(conflict);
   }
 
   const expectedSec = parseExpectedUpdatedAt(args.expected_updated_at);
@@ -258,6 +493,25 @@ async function execute(args, { api }) {
       );
     }
 
+    let report = {};
+    if (hasOps) {
+      // Artigo ja publico e private nao vem true: incluir cliente/grupo daria 422.
+      if (current.data?.private === false && body.private !== true) {
+        const conflict = publicAddConflict(knowledge_id, ops, `O conhecimento #${knowledge_id} e publico hoje.`);
+        if (conflict) return errorResponse(conflict);
+      }
+      const merged = mergeLinkOps(ops, current.data, body, tornandoPublico);
+      if (merged.missing) {
+        return errorResponse(
+          `**Conhecimento #${knowledge_id} nao atualizado: lista atual de ${merged.missing} indisponivel**\n\n` +
+          `A API nao devolveu os ${merged.missing} atuais do artigo, entao incluir/tirar so alguns poderia apagar os outros. Nada foi gravado. ` +
+          `Leia os vinculos com get_knowledge e mande a lista completa em ${merged.missing}.`
+        );
+      }
+      report = merged.report;
+      if (Object.keys(body).length === 0) return nothingChangedResponse(knowledge_id, report);
+    }
+
     const response = await api.updateKnowledge(knowledge_id, body);
 
     if (response.error) return updateFailure(knowledge_id, response);
@@ -268,12 +522,6 @@ async function execute(args, { api }) {
     const tags = Array.isArray(k.tags) && k.tags.length > 0
       ? k.tags.join(', ')
       : (Array.isArray(body.tags) ? body.tags.join(', ') || '—' : '—');
-    const clientIds = Array.isArray(k.client_ids) && k.client_ids.length > 0
-      ? k.client_ids.join(', ')
-      : null;
-    const groupIds = Array.isArray(k.technical_group_ids) && k.technical_group_ids.length > 0
-      ? k.technical_group_ids.join(', ')
-      : null;
 
     let text = `**Conhecimento #${knowledge_id} atualizado com sucesso!**\n\n`;
     text += `**ID:** ${k.id || knowledge_id}\n`;
@@ -285,11 +533,11 @@ async function execute(args, { api }) {
       text += `**Versão anterior:** atualizada em ${dateTime(currentUpdatedAt, 'rich')}\n`;
     }
 
-    if (clientIds) {
-      text += `**Clientes vinculados:** ${clientIds}\n`;
-    }
-    if (groupIds) {
-      text += `**Grupos tecnicos vinculados:** ${groupIds}\n`;
+    text += linkLines(k, body, current.data, args, report);
+
+    const skipped = skippedOpsLines(report);
+    if (skipped.length > 0) {
+      text += `\n**Nao aplicado (ja estava assim):**\n${skipped.join('\n')}\n`;
     }
 
     const avisos = [];

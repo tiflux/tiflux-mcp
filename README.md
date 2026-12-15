@@ -3327,7 +3327,7 @@ Use the `id` as `department_id` in `list_inbox_chats`, `list_my_chats`, `list_in
 
 Search and manage the organization's knowledge base articles. Without the "Gerenciar base de conhecimento" permission, only public articles and those from the user's attendant group are returned.
 
-**API limitations (v2):** There is no endpoint for uploading images or attachments; images must be embedded by URL (Markdown `![alt](url)`). To edit an existing article, use `update_knowledge`. To archive an article (soft-delete: content and versions are kept, but it can only be restored in the TiFlux app), use `delete_knowledge`. There is no versions endpoint — the API only exposes `created_at`/`updated_at`; sending `description` via `update_knowledge` creates a new version, but past versions cannot be listed, compared, or restored via MCP. Folders can be created via `create_knowledge_folder` and edited via `update_knowledge_folder`, but cannot be deleted via MCP (`DELETE /knowledge-folders/{id}` exists in the API but is intentionally out of scope: it is a **hard delete** — the folder is removed for good, articles that were only in it are archived, and it is unlinked from any AI Agents that used it as a knowledge source; only the organization's default folder is protected).
+**API limitations (v2):** There is no endpoint for uploading images or attachments; images must be embedded by URL (Markdown `![alt](url)`). To edit an existing article, use `update_knowledge`. To archive an article (soft-delete: content and versions are kept, but it can only be restored in the TiFlux app), use `delete_knowledge`. There is no versions endpoint — the API only exposes `created_at`/`updated_at`; sending `description` via `update_knowledge` creates a new version, but past versions cannot be listed, compared, or restored via MCP. Folders can be created via `create_knowledge_folder` and edited via `update_knowledge_folder`, but cannot be deleted via MCP. The API does not return the folders of an article in `GET /knowledges/{id}` (use `list_knowledges`, column `Pastas`).
 
 ### list_knowledges
 List knowledge base **articles** with optional search and folder filters. Returns a Markdown table with ID, title, visibility, folders (name and ID), tags, and last updated date and time. Folder and article are different things: to find the **folder** to publish in, use `list_knowledge_folders`.
@@ -3365,12 +3365,21 @@ List knowledge base **articles** with optional search and folder filters. Return
 ### get_knowledge
 Fetch the full detail of a knowledge base article by ID. The `description` body is returned in **Markdown** (converted from HTML by the MCP — no raw HTML noise in context).
 
-**Important:** To edit an existing article, use `update_knowledge` passing the `expected_updated_at` value shown at the end of the response — that way another person's edit is not overwritten. To archive (soft-delete) an article, use `delete_knowledge`.
+**Important:** To edit an existing article, use `update_knowledge` passing the `expected_updated_at` value shown at the end of the response — that way another person's edit is not overwritten. To add or remove only some access/catalog links, use `update_knowledge` with `add_*`/`remove_*`. To archive (soft-delete) an article, use `delete_knowledge`.
 
 **Parameters:**
 - `knowledge_id` (number, required): ID of the knowledge article (obtained from `list_knowledges`).
 
-**Returns:** Article detail with title, visibility, tags, creation date, update date **and time** (Brasília time), the full body in Markdown and, at the end, the line `Para atualizar sem sobrescrever outra edição, passe expected_updated_at=<value>.` (the raw `updated_at` from the API).
+**Returns:** Article detail with title, visibility, tags, creation date, update date **and time** (Brasília time), who has access and the linked catalog items, the full body in Markdown and, at the end, the line `Para atualizar sem sobrescrever outra edição, passe expected_updated_at=<value>.` (the raw `updated_at` from the API).
+
+**Access and links** (lines after `Atualizado em`, before the body):
+- `**Acesso:**` — `restrito aos grupos e clientes abaixo` (private article) or `todos (artigo publico)` (public article).
+- `**Grupos de atendentes com acesso:**` — `Name (#id)`; private articles only. The names come from one call to `GET /technical-groups` (`limit: 200`), made only when the article has groups; if it fails or the group is not on that page, only `#id` is shown.
+- `**Clientes com acesso:**` — client IDs (`#163, #164`; the name via `get_client`); private articles only.
+- `**Itens de catálogo vinculados:**` — catalog item IDs; always on private articles, and on public ones only when there are items.
+- An empty list on a private article shows `nenhum` (a private article without groups and clients is only seen by users with the knowledge management permission). Lists with more than 50 IDs show 50 + `+K (LISTA INCOMPLETA: mostrando 50 de N; para alterar, use add_<field>/remove_<field>, nunca <field> com a lista inteira)`, so a model never rebuilds the whole list from a truncated line.
+- The article's folders are not shown: the API does not return them in `GET /knowledges/{id}` (use `list_knowledges`, column `Pastas`).
+- The footer adds: `Para incluir ou tirar só alguns vínculos, use update_knowledge com add_*/remove_*.`
 
 **Note on links:** the HTML→Markdown conversion is not a general-purpose HTML sanitizer (final sanitization is the MCP client renderer's responsibility), but it does neutralize the one vector that survives conversion: links and images with an executable URI scheme (`javascript:`, `vbscript:`, and `data:` for links) lose the URL and keep only the visible text/alt. Regular `http(s)` links and inline `data:image/...` images are preserved.
 
@@ -3388,6 +3397,10 @@ Fetch the full detail of a knowledge base article by ID. The `description` body 
 **Tags:** VPN, acesso remoto
 **Criado em:** 10/01/2026
 **Atualizado em:** 01/06/2026, 09:00:00
+**Acesso:** restrito aos grupos e clientes abaixo
+**Grupos de atendentes com acesso:** Suporte N1 (#413), Financeiro (#420)
+**Clientes com acesso:** #163, #164 (nome via get_client)
+**Itens de catálogo vinculados:** #8
 
 ---
 
@@ -3395,6 +3408,8 @@ Fetch the full detail of a knowledge base article by ID. The `description` body 
 
 Este guia cobre a configuracao de VPN...
 
+*Para editar este conhecimento, use update_knowledge. Para arquivar o artigo, use delete_knowledge (arquivamento irreversivel pela API).*
+Para incluir ou tirar só alguns vínculos, use update_knowledge com add_*/remove_*.
 Para atualizar sem sobrescrever outra edição, passe expected_updated_at=2026-06-01T12:00:00Z.
 ```
 
@@ -3636,13 +3651,25 @@ Partially update an existing knowledge base article. Only the fields provided ar
 - `description` (string): New article body in Markdown or HTML. **⚠ Sending this field creates a new version** — per the API contract, only the 10 latest versions are retained (retention is not observable through the public API). Empty string is rejected by the API (422).
 - `private` (boolean): If `false`, makes the article public and automatically clears `client_ids` and `technical_group_ids`. Do not send non-empty `client_ids`/`technical_group_ids` together with `private: false`.
 - `tags` (array of strings): Replaces current tags. Tags must not contain commas.
-- `client_ids` (array of numbers): Replaces current client access list. Empty array removes all. Only applicable to private articles.
-- `technical_group_ids` (array of numbers): Replaces current technical group access list. Empty array removes all. Only applicable to private articles.
+- `client_ids` (array of numbers): **Replaces** the whole client access list; to add or remove only some, use `add_client_ids`/`remove_client_ids`. Empty array removes all. Only applicable to private articles.
+- `technical_group_ids` (array of numbers): **Replaces** the whole attendant group access list; to add or remove only some, use `add_technical_group_ids`/`remove_technical_group_ids`. Empty array removes all. Only applicable to private articles.
 - `knowledge_folder_ids` (array of numbers): **Replaces** current folder associations — send the full list (current folders + the new one). **Empty array is rejected by the API** — the article must belong to at least one folder.
-- `expected_updated_at` (string, ISO 8601): the `updated_at` you read with `get_knowledge`. If another save changed the article's `updated_at` after it, the MCP refuses without saving (draft/autosave of the current version is not detected). It must carry the time zone (`Z` or `-03:00`), as `get_knowledge` shows it; an invalid value or one without time zone is a validation error.
-- `services_catalogs_item_ids` (array of numbers): Replaces current service catalog item associations. Empty array removes all.
+- `expected_updated_at` (string, ISO 8601): the `updated_at` you read with `get_knowledge`. If another save changed the article's `updated_at` after it, the MCP refuses without saving (draft/autosave of the current version is not detected, nor a links-only change, which does not move `updated_at`). It must carry the time zone (`Z` or `-03:00`), as `get_knowledge` shows it; an invalid value or one without time zone is a validation error.
+- `services_catalogs_item_ids` (array of numbers): **Replaces** the whole list of linked service catalog items; to add or remove only some, use `add_services_catalogs_item_ids`/`remove_services_catalogs_item_ids`. Empty array removes all.
+- `add_client_ids` / `remove_client_ids` (arrays of numbers): add/remove clients, keeping the others. Adding requires a private article: on a public article send `private: true` together.
+- `add_technical_group_ids` / `remove_technical_group_ids` (arrays of numbers): same for attendant groups.
+- `add_services_catalogs_item_ids` / `remove_services_catalogs_item_ids` (arrays of numbers): same for catalog items (valid on public or private articles).
 
-**Returns:** Confirmation with the article ID, title, visibility, tags, updated fields and `Versão anterior: atualizada em <date-time>` (the article's `updated_at` before this update). Includes a notice when a new version was created or when `private: false` zeroed the access bindings.
+**Adding or removing links without erasing the rest:** the MCP already reads the article before the `PUT`; the final list is `(current ∪ add) − remove`, computed by the MCP and sent in the API field (`client_ids` etc.) — no extra call. Local errors, before any write (nothing is saved):
+- the whole list and `add_`/`remove_` of the same link together (e.g. `client_ids` with `add_client_ids`): "use um ou outro";
+- the same ID in `add_` and `remove_`;
+- `add_client_ids`/`add_technical_group_ids` on an article that stays public (already public without `private: true`, or `private: false` sent).
+
+**"Nada mudou":** when only `add_`/`remove_` were sent and the final list equals the current one (ID already linked, or removing an ID that was not linked), the MCP does **not** call the `PUT` (no new version, `updated_at` unchanged) and answers `Conhecimento #<id>: nada mudou`, listing the IDs that were already/not linked. Removing an ID that was not linked together with other real changes saves the rest and lists it under `Nao aplicado (ja estava assim)`.
+
+**Concurrency limit for links:** the API does **not** change the article's `updated_at` when a save only changes links (`client_ids`, `technical_group_ids`, `services_catalogs_item_ids`). So `expected_updated_at` does **not** detect another person's link change: it only catches changes that move `updated_at` (title, body, visibility, publication). A link change made by someone else after your read can be overwritten; `add_*`/`remove_*` shrink this to the millisecond window between the MCP's read and the `PUT`, but do not remove it.
+
+**Returns:** Confirmation with the article ID, title, visibility, tags, updated fields and `Versão anterior: atualizada em <date-time>` (the article's `updated_at` before this update), the linked clients/groups (when the API returns them) and the catalog items, with the same labels as `get_knowledge` (`**Clientes com acesso:**`, `**Grupos de atendentes com acesso:**`, `**Itens de catálogo vinculados:**`). A link list with more than 50 IDs (in `get_knowledge` and here) shows the first 50 followed by `+K (LISTA INCOMPLETA: mostrando 50 de N; para alterar, use add_client_ids/remove_client_ids, nunca client_ids com a lista inteira)` — never rebuild the whole list from that line. When a link was touched (whole list or `add_`/`remove_`), the three link lines appear even if empty (`nenhum`), plus one diff line per touched link: `**Clientes:** +163 · −164`. Includes a notice when a new version was created or when `private: false` zeroed the access bindings.
 
 **Contract validated against the live API (2026-09-01, test org, disposable article created and archived):** `PUT /knowledges/{id}` responds `200`; all 8 updatable field names are accepted (an unknown field returns `400`); a partial update sending only `title` preserves `description`; `knowledge_folder_ids: []`, `title: ""` and `description: ""` each return `422 can't be blank`; `private: false` alone clears `client_ids` and `technical_group_ids`; `private: false` together with non-empty bindings returns `422` (the MCP guard pre-empts this); a non-existent ID returns `404`. The 10-version retention is the only claim that could not be observed (there is no versions endpoint) and is therefore stated conditionally.
 
@@ -3665,6 +3692,21 @@ Conhecimento #4 atualizado com sucesso!
 **Tags:** VPN, remote access, updated
 **Campos alterados:** title, tags
 **Versão anterior:** atualizada em 01/06/2026, 09:00:00
+```
+
+**Example — release the article to one more client (keeps the others):**
+```json
+{ "knowledge_id": 120, "add_client_ids": [165] }
+```
+
+```
+**Conhecimento #120 atualizado com sucesso!**
+...
+**Campos alterados:** client_ids
+**Clientes com acesso:** 163, 164, 165
+**Grupos de atendentes com acesso:** 413
+**Itens de catálogo vinculados:** 8
+**Clientes:** +165
 ```
 
 ### list_contracts
@@ -5451,7 +5493,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /users` - Search users (used by `search_user`, `responsible_name` auto-resolve, and as level 3 of the `search_requestor` fallback chain — the matched user's email becomes `requestor_email`). Returns 403 for non-admin users — handled automatically by the fallback below.
 - `GET /users/me` - Current authenticated user (used as the final level of the `search_requestor` chain — suggests opening the ticket as yourself via `requestor_email`).
 - `GET /technical-users` - Search technical attendants with server-side filtering by name, email, desk_id, client_id (`search_technical_user`). **Does not require user management permission** — works for admin and non-admin. **Primary path** for `responsible_name` auto-resolve in `create_ticket`, `update_ticket`, `list_tickets`. Note: absent from the public swagger.json as of 2026-06-18 but live in production.
-- `GET /technical-groups` - List attendant groups: `id`, `name` (`list_technical_groups`; also used by `search_user` non-admin fallback and as fallback for `responsible_name` resolution when `/technical-users` returns 404/403). No name/search filter — pagination only. Header `X-Total-Items`. Requires "Gerenciar mesas de serviços" permission.
+- `GET /technical-groups` - List attendant groups: `id`, `name` (`list_technical_groups`; also used by `search_user` non-admin fallback and as fallback for `responsible_name` resolution when `/technical-users` returns 404/403; and by `get_knowledge` for the names of the groups with access, only when the article has groups). No name/search filter — pagination only. Header `X-Total-Items`. Requires "Gerenciar mesas de serviços" permission.
 - `GET /technical-groups/{id}` - Get the detail of an attendant group: description, compromise flag, periodic-hours setting, expedients and, with `show_departments=true`, linked departments (`get_technical_group`). No formal schema in the Swagger (only `example`). Requires "Gerenciar mesas de serviços" permission.
 - `GET /technical-groups/{id}/desks` - List desks linked to an attendant group (`list_technical_group_desks`). Header `X-Total-Items`. Requires "Gerenciar mesas de serviços" permission.
 - `GET /technical-groups/{id}/clients` - List clients linked to an attendant group (`list_technical_group_clients`). Header `X-Total-Items`. Requires "Gerenciar mesas de serviços" permission.
@@ -5510,7 +5552,7 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `POST /entity_fields/{entity_field_id}/options` - Add an option to a single_select/checkbox subfield (`create_entity_field_option`)
 - `PUT /entity_fields/{entity_field_id}/options/{id}` - Rename an option of a single_select/checkbox subfield (`update_entity_field_option`). **Note:** there is no DELETE for entity, entity_field or entity_field_option in the API v2 at any level — corrections go through these `update_*` tools or the portal; the reversible way to "undo" a group is `update_entity { active: false }`
 - `GET /knowledges` - List knowledge base articles with optional search/folder filter (`list_knowledges`). Without "Gerenciar base de conhecimento" permission: public + attendant group only; with permission: all
-- `GET /knowledges/{id}` - Fetch full detail of a knowledge article by ID (`get_knowledge`). Returns `description` converted from HTML to Markdown. Also read by `update_knowledge` before the `PUT` (`expected_updated_at` check and "Versão anterior")
+- `GET /knowledges/{id}` - Fetch full detail of a knowledge article by ID (`get_knowledge`). Returns `description` converted from HTML to Markdown. Also read by `update_knowledge` before the `PUT` (`expected_updated_at` check, "Versão anterior" and the `add_*`/`remove_*` merge). Returns `client_ids`, `technical_group_ids` and `services_catalogs_item_ids` (shown by `get_knowledge`), but not `knowledge_folder_ids`
 - `POST /knowledges` - Create a new knowledge base article (`create_knowledge`). Accepts Markdown in `description` (converted to HTML before sending). Requires "Gerenciar conhecimento" permission
 - `PUT /knowledges/{id}` - Partially update an existing knowledge base article (`update_knowledge`). Only fields provided are sent. Sending `description` creates a new version. Requires "Gerenciar conhecimento" permission. **Note:** was absent from the public Swagger snapshot as of 2026-09-01 — the contract (verb, field names, partial-update and validation semantics) was confirmed empirically against the live API on 2026-09-01. The 2026-09-23 snapshot documents the endpoint, confirming the 8 accepted fields match `update_knowledge`'s contract exactly
 - `DELETE /knowledges/{id}` - Archive (soft-delete) a knowledge base article (`delete_knowledge`). Sets `archived: true` (content and versions kept) and unlinks from all folders. Irreversible via API (restorable in the TiFlux app). Requires "Gerenciar conhecimento" permission
