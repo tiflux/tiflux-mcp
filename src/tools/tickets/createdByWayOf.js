@@ -15,7 +15,12 @@
  * 'ticket_group') em vez do numero cru, porque um numero errado filtra a
  * origem errada silenciosamente (API responde 200 com lista incorreta, sem erro).
  *
- * Consumidor: listTickets.js (schema + conversao slug→numero).
+ * Tambem ha o mapa inverso rotulo da API → slug (LABEL_TO_SLUG), usado pela
+ * contagem `group_by="origin"` para mostrar, em cada grupo, o slug do filtro
+ * `created_by_way_of` que lista aqueles tickets.
+ *
+ * Consumidores: listTickets.js (schema + conversao slug→numero) e
+ * groupByRender.js (rotulo → slug na dimensao origin).
  *
  * Regra de promover a _shared: exige >=3 consumidores. Aqui e 1 (em tickets/),
  * por isso este arquivo fica como modulo-local.
@@ -36,6 +41,36 @@ const CREATED_BY_WAY_OF_MAP = {
   ticket_group: 11,
   ai_agent: 12
 };
+
+// Rotulo que a API devolve (enum `created_by_way_of` do ticket, em `period` do
+// group_by=origin e no campo do ticket) → slug do filtro.
+const LABEL_TO_SLUG = {
+  'Tiflux Web': 'web',
+  'Tiflux Agent': 'agent',
+  'Chat Widget': 'chat_widget',
+  Whatsapp: 'whatsapp',
+  Email: 'email',
+  'External form': 'external_form',
+  'Tiflux Mobile': 'mobile',
+  'Tiflux API': 'api',
+  Chat: 'chat',
+  'Recurrent activity': 'recurrent_activity',
+  Trigger: 'trigger',
+  'Ticket Group': 'ticket_group',
+  'AI Agent': 'ai_agent'
+};
+
+/**
+ * Converte o rotulo da API (ex: "Whatsapp") no slug do filtro (ex: 'whatsapp').
+ * Rotulo desconhecido (canal novo na API) ou vazio → null.
+ *
+ * @param {string|null} label
+ * @returns {string|null}
+ */
+function labelToSlug(label) {
+  if (label === undefined || label === null) return null;
+  return Object.hasOwn(LABEL_TO_SLUG, String(label)) ? LABEL_TO_SLUG[String(label)] : null;
+}
 
 /**
  * Converte um slug legivel para o numero da API.
@@ -59,4 +94,4 @@ function validSlugs() {
   return Object.keys(CREATED_BY_WAY_OF_MAP);
 }
 
-module.exports = { CREATED_BY_WAY_OF_MAP, slugToNumber, validSlugs };
+module.exports = { CREATED_BY_WAY_OF_MAP, LABEL_TO_SLUG, slugToNumber, labelToSlug, validSlugs };

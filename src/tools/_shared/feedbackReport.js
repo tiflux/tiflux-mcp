@@ -16,7 +16,7 @@
  */
 
 const { textResponse } = require('./response');
-const { errorResponse } = require('./errors');
+const { errorResponse, extractApiErrorCode } = require('./errors');
 const { footer, listVerbosity, cutCountLabel, renderWithinBudget, RESPONSE_ITEM_BUDGET } = require('./format');
 const { previousPeriod, validatePeriod } = require('./periodMath');
 const { capIds, calcDelta, formatDeltaStr } = require('./reportMath');
@@ -43,7 +43,7 @@ function validateReportPeriod(start, end) {
 }
 
 /**
- * Início do período depois de hoje (dia UTC, o mesmo recorte da API): não há
+ * Início do período depois de hoje (dia UTC; a API de chats corta no fuso da organização): não há
  * dado a buscar — erro de validação sem chamar a API (spec 2026-12-14, L5).
  */
 function isFutureStart(start, now = new Date()) {
@@ -54,21 +54,41 @@ function isFutureStart(start, now = new Date()) {
 
 /**
  * Notas do relatório: o critério do recorte (cfg.periodCriterion) e o aviso de
- * zero suspeito (cfg.silentZeroWarning). A API de chats troca qualquer erro do
- * cálculo por um resumo zerado com HTTP 200 (pedido A1): período atual com 0
- * finalizados e anterior com avaliações quase sempre é essa falha, não queda real.
+ * zero suspeito (cfg.silentZeroWarning). O 503 da API de chats (50302) só cobre
+ * exceções; ela ainda devolve, às vezes, um resumo todo zerado com HTTP 200 (visto
+ * ao vivo em 2026-12-15: 1 em 8 chamadas idênticas). Um período com 0 finalizados
+ * enquanto o outro tem finalizados/avaliados quase sempre é essa falha, nos 2
+ * sentidos (atual zerado = "caiu para zero"; comparação zerada = "+N (novo)").
  * Sem retry e sem chamada extra (Q8).
  */
-function reportNotes(cfg, { start_date, end_date, mainSummary, prevEvaluated }) {
+function silentZeroNote(zeroLabel, otherLabel, otherFinished, otherEvaluated, conclusion) {
+  return `⚠️ ${zeroLabel} veio com 0 chats finalizados e ${otherLabel} tem ${otherFinished} finalizados e ` +
+    `${otherEvaluated} avaliações: provável falha silenciosa da API, não conclua que ${conclusion}. ` +
+    'Repasse este aviso ao usuário e sugira tentar de novo em alguns minutos ou com período menor.';
+}
+
+function silentZeroWarnings(cfg, { mainSummary, compareSummary, evaluated, prevEvaluated }) {
+  if (!cfg.silentZeroWarning || !cfg.finishedKey) return [];
+  const finished = Number(mainSummary[cfg.finishedKey]);
+  const prevFinished = Number(compareSummary[cfg.finishedKey]);
+  const hasData = (fin, ev) => fin > 0 || Number(ev) > 0;
+  const show = (n) => (Number.isFinite(n) ? n : 0);
+  const warnings = [];
+  if (finished === 0 && hasData(prevFinished, prevEvaluated)) {
+    warnings.push(silentZeroNote('Período atual', 'o período de comparação', show(prevFinished), prevEvaluated,
+      'as avaliações caíram para zero'));
+  }
+  if (prevFinished === 0 && hasData(finished, evaluated)) {
+    warnings.push(silentZeroNote('Período de comparação', 'o atual', show(finished), evaluated,
+      'as avaliações subiram de zero (não use o Δ "novo")'));
+  }
+  return warnings;
+}
+
+function reportNotes(cfg, { start_date, end_date, ...summaries }) {
   const notes = [];
   if (typeof cfg.periodCriterion === 'function') notes.push(cfg.periodCriterion(start_date, end_date));
-  const finished = cfg.finishedKey ? Number(mainSummary[cfg.finishedKey]) : Number.NaN;
-  if (cfg.silentZeroWarning && finished === 0 && Number(prevEvaluated) > 0) {
-    notes.push(
-      `⚠️ Período atual zerado e período anterior com ${prevEvaluated} avaliações: provável falha silenciosa da API, ` +
-      'não conclua queda para zero. Tente de novo em alguns minutos ou com período menor.'
-    );
-  }
+  notes.push(...silentZeroWarnings(cfg, summaries));
   return notes;
 }
 
@@ -213,8 +233,24 @@ function timeoutHint(cfg) {
     `(ex.: 30 dias) ou filtre por ${filters}.*`;
 }
 
+// 503 do cálculo do relatório (ReportUnavailable da API v2). Outro error_code no corpo
+// (ex.: 503 de outra origem) não recebe a dica de "falha temporária, não é zero".
+const REPORT_UNAVAILABLE_ERROR_CODE = 50302;
+
+function isReportUnavailable(response) {
+  if (response.status !== 503) return false;
+  const code = extractApiErrorCode(response);
+  return code === undefined || code === REPORT_UNAVAILABLE_ERROR_CODE;
+}
+
+function errorHint(response, hint, cfg) {
+  if (response.status === 'TIMEOUT') return timeoutHint(cfg);
+  if (cfg.unavailableHint && isReportUnavailable(response)) return cfg.unavailableHint;
+  return hint;
+}
+
 // Erro de uma das 2 chamadas do relatório (período principal ou de comparação).
-// Mantém as linhas `**Código:**`/`**Mensagem:**` (o Prisma lê o código por regex).
+// Mantém `**Código:**` e `**Mensagem:**`: o Assistente IA detecta erro de servidor por `Código: 5xx`.
 function periodErrorResponse(response, periodLabel, labelLower, hint, cfg) {
   const isTimeout = response.status === 'TIMEOUT';
   const title = isTimeout
@@ -224,7 +260,7 @@ function periodErrorResponse(response, periodLabel, labelLower, hint, cfg) {
     `${title}\n\n` +
     `**Código:** ${response.status}\n` +
     `**Mensagem:** ${response.error}\n\n` +
-    `${isTimeout ? timeoutHint(cfg) : hint}`
+    `${errorHint(response, hint, cfg)}`
   );
 }
 
@@ -259,7 +295,8 @@ function metricRow(metric, curr, prev) {
  *     exibida na 2ª linha do modo `compact` quando presente. Opcional — sem ela, a linha de métricas
  *     do `compact` simplesmente omite o dado de finalizados.
  *   @param {(start:string, end:string)=>string} [cfg.periodCriterion] - linha "Recorte: ..." exibida nos 2 modos
- *   @param {boolean} [cfg.silentZeroWarning] - avisa quando o atual vem com 0 finalizados e o anterior tem avaliações
+ *   @param {boolean} [cfg.silentZeroWarning] - avisa quando um dos 2 períodos vem com 0 finalizados e o outro tem finalizados/avaliações (zero silencioso da API)
+ *   @param {string} [cfg.unavailableHint] - dica do erro 503 (relatório temporariamente indisponível; vale para os 2 períodos)
  *   @param {Array<{key:string,label:string}>} cfg.metrics - métricas do summary para a tabela (modo `rich`)
  *   @param {(list:Array, o:{effectiveLimit:number,effectiveOffset:number,evaluatedTotal:number,maxChars:number,title?:string,truncatedTitle?:function})=>string} cfg.renderList - render da tabela de itens (modo `rich`).
  *     `title` (com a contagem) abre o cabecalho do render; `truncatedTitle(shown)` o substitui quando o teto corta (ver `withTitle`).
@@ -437,7 +474,7 @@ async function runFeedbackReport(args, ctx, cfg) {
       compareStart, compareEnd, mainData,
       mainSummary: mainSummaryView, compareSummary: compareSummaryView,
       evaluated, prevEvaluated, autoCompactNotice,
-      notes: reportNotes(cfg, { start_date, end_date, mainSummary, prevEvaluated })
+      notes: reportNotes(cfg, { start_date, end_date, mainSummary, compareSummary, evaluated, prevEvaluated })
     };
     return textResponse(v === 'compact' ? renderCompactReport(report, cfg) : renderRichReport(report, cfg));
 

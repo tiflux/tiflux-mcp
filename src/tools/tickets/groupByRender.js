@@ -13,6 +13,8 @@
  *   client      → { period: <nome>, client_id, count }
  *   stage       → { period: <nome>, stage_id, desk: <mesa>, count }
  *   status      → { period: <nome>, status_id, desk: <mesa>, count }
+ *   origin      → { period: <rotulo do canal|null>, count } (sem ID; cada grupo mostra o slug
+ *                 do filtro created_by_way_of que lista aqueles tickets)
  *   <periodo>,responsible → { period: <rotulo>, responsible: <nome|null>, responsible_id, count }
  *
  * Regras: a chave de cada grupo e o ID (homonimos ficam em linhas separadas, nunca
@@ -27,6 +29,7 @@
 const { footer, RESPONSE_ITEM_BUDGET, AUTO_COMPACT_NOTICE } = require('../_shared/format');
 const { escapeCell } = require('../_shared/markdown');
 const { temporalLabels, isoWeekRangeLabel } = require('../_shared/temporalBuckets');
+const { labelToSlug } = require('./createdByWayOf');
 
 // Rotulo PT de cada valor de group_by — fonte unica (bloco de filtros aplicados + titulos).
 const GROUP_BY_LABELS = {
@@ -38,6 +41,7 @@ const GROUP_BY_LABELS = {
   stage: 'estágio',
   client: 'cliente',
   status: 'status',
+  origin: 'canal de origem',
   'day,responsible': 'dia × responsável',
   'week,responsible': 'semana × responsável',
   'month,responsible': 'mês × responsável',
@@ -63,6 +67,8 @@ const DIMENSIONS = {
   stage: { idKey: 'stage_id', column: 'Estágio', perDesk: true },
   client: { idKey: 'client_id', column: 'Cliente', perDesk: false },
   status: { idKey: 'status_id', column: 'Status', perDesk: true },
+  // Canal de criacao: sem ID; `filterSlug` mostra o slug do filtro created_by_way_of por grupo.
+  origin: { idKey: null, column: 'Canal de origem', perDesk: false, filterSlug: labelToSlug },
   catalog: { idKey: null, column: 'Catálogo', perDesk: false, clientSide: true },
   catalog_area: { idKey: null, column: 'Catálogo › Área', perDesk: false, clientSide: true },
   catalog_item: { idKey: 'services_catalogs_item_id', column: 'Catálogo › Área › Item', perDesk: false, clientSide: true }
@@ -208,17 +214,21 @@ function compactTail(filtersBlock) {
 }
 
 // ---------------------------------------------------------------------------
-// Dimensoes: responsible / stage / client / status
+// Dimensoes: responsible / stage / client / status / origin
 // ---------------------------------------------------------------------------
 
 function dimensionRows(buckets, groupBy) {
-  const { idKey, perDesk } = DIMENSIONS[groupBy];
-  const rows = buckets.map(b => ({
-    name: nameOrNull(b.period),
-    id: idKey ? (b[idKey] ?? null) : null,
-    desk: perDesk ? nameOrNull(b.desk) : null,
-    count: Number(b.count) || 0
-  }));
+  const { idKey, perDesk, filterSlug } = DIMENSIONS[groupBy];
+  const rows = buckets.map(b => {
+    const name = nameOrNull(b.period);
+    return {
+      name,
+      id: idKey ? (b[idKey] ?? null) : null,
+      desk: perDesk ? nameOrNull(b.desk) : null,
+      slug: filterSlug && name !== null ? filterSlug(name) : null,
+      count: Number(b.count) || 0
+    };
+  });
   // Estagio/status sao por mesa: com mais de uma mesa no resultado, agrupa por mesa.
   const multiDesk = perDesk && new Set(rows.map(r => r.desk)).size > 1;
   rows.sort((a, b) =>
@@ -232,28 +242,32 @@ function dimensionRows(buckets, groupBy) {
 function dimensionCompactPart(row, perDesk, emptyLabel) {
   const desk = perDesk ? ` [${inlineName(row.desk ?? '—')}]` : '';
   const id = row.id === null ? '' : ` #${row.id}`;
-  return `${inlineName(row.name ?? emptyLabel)}${desk}${id}:${row.count}`;
+  const slug = row.slug ? ` (${row.slug})` : '';
+  return `${inlineName(row.name ?? emptyLabel)}${slug}${desk}${id}:${row.count}`;
 }
 
-function dimensionRichPart(row, perDesk, emptyLabel, withId = true) {
+function dimensionRichPart(row, perDesk, emptyLabel, withId = true, withFilter = false) {
   const desk = perDesk ? ` ${escapeCell(row.desk ?? '—')} |` : '';
   const id = withId ? ` ${row.id ?? '—'} |` : '';
-  return `| ${escapeCell(row.name ?? emptyLabel)} |${desk}${id} ${row.count} |`;
+  const filterCell = row.slug ? 'created_by_way_of="' + row.slug + '"' : '—';
+  const filter = withFilter ? ` ${filterCell} |` : '';
+  return `| ${escapeCell(row.name ?? emptyLabel)} |${desk}${id}${filter} ${row.count} |`;
 }
 
-function dimensionRichHeader(column, perDesk, withId) {
-  const cols = [column, perDesk ? 'Mesa' : null, withId ? 'ID' : null, 'Quantidade'].filter(Boolean);
+function dimensionRichHeader(column, perDesk, withId, withFilter = false) {
+  const cols = [column, perDesk ? 'Mesa' : null, withId ? 'ID' : null, withFilter ? 'Filtro' : null, 'Quantidade'].filter(Boolean);
   return `| ${cols.join(' | ')} |\n|${'---|'.repeat(cols.length)}\n`;
 }
 
 /**
- * Contagem por responsavel / estagio / cliente / status.
+ * Contagem por responsavel / estagio / cliente / status / canal de origem.
  * @param {object} p - { buckets, groupBy, unitLabel, agg, filtersBlock, assumption, v, verbosityExplicit }
  * @returns {string}
  */
 function renderDimension({ buckets, groupBy, unitLabel, agg, filtersBlock, assumption, v, verbosityExplicit }) {
-  const { column, perDesk, idKey } = DIMENSIONS[groupBy];
+  const { column, perDesk, idKey, filterSlug } = DIMENSIONS[groupBy];
   const withId = Boolean(idKey);
+  const withFilter = Boolean(filterSlug);
   const emptyLabel = `(sem ${unitLabel})`;
   const rows = dimensionRows(buckets, groupBy);
   const counts = rows.map(r => r.count);
@@ -270,10 +284,10 @@ function renderDimension({ buckets, groupBy, unitLabel, agg, filtersBlock, assum
         noun: 'grupos'
       };
     }
-    const header = dimensionRichHeader(column, perDesk, withId);
+    const header = dimensionRichHeader(column, perDesk, withId, withFilter);
     return {
       head: `${richHead({ unitLabel, dtSuffix: '', agg, filtersBlock, assumption })}${header}`,
-      parts: rows.map(r => dimensionRichPart(r, perDesk, emptyLabel, withId)),
+      parts: rows.map(r => dimensionRichPart(r, perDesk, emptyLabel, withId, withFilter)),
       sep: '\n',
       cutSep: '\n\n',
       tail: richTail(mode),
