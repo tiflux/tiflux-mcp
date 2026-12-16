@@ -1,7 +1,7 @@
 /**
  * ChatTools — agregador do módulo chats.
  *
- * Expõe as 11 tools de consulta e operação de chats via HandlerRegistry.
+ * Expõe as 12 tools de consulta e operação de chats via HandlerRegistry.
  * Seguindo o padrão de src/tools/appointments/index.js.
  */
 
@@ -18,7 +18,8 @@ const slices = [
   require('./sendMessage'),
   require('./archiveChat'),
   require('./cancelChat'),
-  require('./getChatsFeedbackReport')
+  require('./getChatsFeedbackReport'),
+  require('./getChatsAttendedByAttendant')
 ];
 
 class ChatTools {

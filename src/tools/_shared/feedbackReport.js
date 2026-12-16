@@ -20,6 +20,7 @@ const { errorResponse, extractApiErrorCode } = require('./errors');
 const { footer, listVerbosity, cutCountLabel, renderWithinBudget, RESPONSE_ITEM_BUDGET } = require('./format');
 const { previousPeriod, validatePeriod } = require('./periodMath');
 const { capIds, calcDelta, formatDeltaStr } = require('./reportMath');
+const { clock, hasGroupBy, validateGroupBy, groupMainFilters, readGroupPages, renderGroupSection } = require('./feedbackGroupBy');
 
 // H25: relatório de UM DIA (start_date === end_date, ambas data pura YYYY-MM-DD)
 // é um pedido válido ("como foi a satisfação de ontem?") — sem isso,
@@ -140,6 +141,10 @@ function renderCompactReport(report, cfg) {
     const prefixLength = lines.join('\n').length + 1 + report.autoCompactNotice.length;
     lines.push(...compactListLines(report, cfg, prefixLength));
   }
+  if (report.group) {
+    const prefixLength = lines.join('\n').length + 1;
+    lines.push(renderGroupSection(report.group.read, cfg, report.group.dim, RESPONSE_ITEM_BUDGET - prefixLength).trimEnd());
+  }
 
   return lines.join('\n') + report.autoCompactNotice;
 }
@@ -161,6 +166,12 @@ function renderRichReport(report, cfg) {
   }
 
   const footerStr = footer('rich');
+
+  // group_by: tabela por grupo no lugar da lista (include_list e ignorado)
+  if (report.group) {
+    const maxChars = RESPONSE_ITEM_BUDGET - out.length - footerStr.length - 2;
+    out += `\n${renderGroupSection(report.group.read, cfg, report.group.dim, maxChars)}`;
+  }
 
   // Lista de itens (se solicitada)
   if (include_list) {
@@ -267,6 +278,8 @@ function metricRow(metric, curr, prev) {
  *     do `compact` simplesmente omite o dado de finalizados.
  *   @param {(start:string, end:string)=>string} [cfg.periodCriterion] - linha "Recorte: ..." exibida nos 2 modos
  *   @param {string} [cfg.unavailableHint] - dica do erro 503 (relatório temporariamente indisponível; vale para os 2 períodos)
+ *   @param {Object<string,{title:string,column:string,nullLabel:string,key:function,showId?:boolean}>} [cfg.groupBy] - dimensões
+ *     aceitas em `group_by` (ver `_shared/feedbackGroupBy.js`): com group_by, a chamada principal lê a lista e o MCP agrupa
  *   @param {Array<{key:string,label:string}>} cfg.metrics - métricas do summary para a tabela (modo `rich`)
  *   @param {(list:Array, o:{effectiveLimit:number,effectiveOffset:number,evaluatedTotal:number,maxChars:number,title?:string,truncatedTitle?:function})=>string} cfg.renderList - render da tabela de itens (modo `rich`).
  *     `title` (com a contagem) abre o cabecalho do render; `truncatedTitle(shown)` o substitui quando o teto corta (ver `withTitle`).
@@ -277,6 +290,7 @@ function metricRow(metric, curr, prev) {
  */
 async function runFeedbackReport(args, ctx, cfg) {
   const { api, verbosity, verbosityExplicit, logger } = ctx || {};
+  const startedAt = clock.now();
   const label = cfg.entityLabel;
   const labelLower = label.toLowerCase();
 
@@ -301,6 +315,11 @@ async function runFeedbackReport(args, ctx, cfg) {
         `*${cfg.unsupportedFilters.hint}*`
       );
     }
+
+    // --- group_by fora do enum: erro local, sem chamar a API ---
+    const groupByError = validateGroupBy(args, cfg);
+    if (groupByError) return groupByError;
+    const groupBy = hasGroupBy(args) ? args.group_by : null;
 
     // --- Validar período principal ---
     const mainValidation = validateReportPeriod(start_date, end_date);
@@ -360,7 +379,8 @@ async function runFeedbackReport(args, ctx, cfg) {
     }
 
     // --- Chamadas: período principal + período de comparação ---
-    const mainFilters = {
+    // Com group_by, a principal lê a lista (página 1, 200 itens) e include_list/offset/limit são ignorados.
+    const mainFilters = groupBy ? { ...baseFilters, start_date, end_date, ...groupMainFilters(cfg) } : {
       ...baseFilters,
       start_date,
       end_date,
@@ -411,9 +431,18 @@ async function runFeedbackReport(args, ctx, cfg) {
 
     const mainData = mainResponse.data || {};
     const mainSummary = mainData.summary || mainData || {};
+    const evaluated = mainSummary[cfg.evaluatedKey] ?? 0;
+
+    // group_by: páginas 2..N da lista (teto, prazo, concorrência) saem JÁ, em paralelo com a
+    // comparação: esperar a comparação (até 50 s) antes consumiria o prazo de 40 s das páginas.
+    const groupPromise = groupBy
+      ? readGroupPages({ api, cfg, filters: mainFilters, firstList: mainData[cfg.listDataKey] || [], total: evaluated, startedAt, logger })
+      : null;
 
     const compareResponse = await comparePromise;
     if (compareResponse.error) {
+      // Páginas em voo assentam antes de devolver (nada pendente para a próxima invocação da Lambda).
+      if (groupPromise) await groupPromise.catch(() => {});
       const compareHint = compareResponse.status === 403
         ? '*Este relatório requer permissão de administrador/relatórios.*'
         : '*Verifique os filtros e o intervalo de datas do período de comparação.*';
@@ -424,7 +453,6 @@ async function runFeedbackReport(args, ctx, cfg) {
     const compareSummary = compareData.summary || compareData || {};
 
     // --- Métricas / deltas ---
-    const evaluated = mainSummary[cfg.evaluatedKey] ?? 0;
     const prevEvaluated = compareSummary[cfg.evaluatedKey] ?? 0;
 
     // H27: sem nenhuma avaliação no período, a API devolve rating_average/
@@ -435,13 +463,22 @@ async function runFeedbackReport(args, ctx, cfg) {
     const mainSummaryView = hideZeroEvaluatedMetrics(mainSummary, evaluated);
     const compareSummaryView = hideZeroEvaluatedMetrics(compareSummary, prevEvaluated);
 
+    // group_by: erro de API numa página derruba o relatório; a mensagem diz qual página falhou.
+    let group = null;
+    if (groupPromise) {
+      const read = await groupPromise;
+      if (read.error) return periodErrorResponse(read.error, `página ${read.page} da lista do período principal`, labelLower, mainErrorHint(read.error, baseFilters), cfg);
+      group = { read, dim: groupBy };
+    }
+    const showList = include_list && !groupBy;
+
     // F4: sem verbosidade explicita, a lista (include_list) com > 50 itens sai em compact (com aviso).
-    const listLength = include_list ? (mainData[cfg.listDataKey] || []).length : undefined;
+    const listLength = showList ? (mainData[cfg.listDataKey] || []).length : undefined;
     const { verbosity: v, notice: autoCompactNotice } = listVerbosity({ verbosity, verbosityExplicit }, listLength);
 
     const report = {
-      args: { start_date, end_date, include_list, offset, limit },
-      compareStart, compareEnd, mainData,
+      args: { start_date, end_date, include_list: showList, offset, limit },
+      compareStart, compareEnd, mainData, group,
       mainSummary: mainSummaryView, compareSummary: compareSummaryView,
       evaluated, prevEvaluated, autoCompactNotice,
       notes: reportNotes(cfg, { start_date, end_date })
@@ -466,13 +503,18 @@ async function runFeedbackReport(args, ctx, cfg) {
  * cabecalho de corte (o render usa o `head` normal).
  */
 /**
- * Paragrafo comum as descriptions dos 2 relatorios de avaliacao (A6 da spec
- * 2026-12-03): a API soma todos os `responsible_ids` num resumo unico.
- * @param {string} noun - 'chats' | 'tickets'
+ * Paragrafo comum as descriptions dos 2 relatorios de avaliacao (spec 2026-12-16,
+ * substitui o `perResponsibleHint` da A6 de 2026-12-03): agrupar com group_by, e
+ * avaliacao nao e atendimento.
+ * @param {'chats'|'tickets'} entity
  * @returns {string}
  */
-function perResponsibleHint(noun) {
-  return `**Média POR PESSOA (por atendente):** responsible_ids com vários IDs devolve UM resumo somado de todos, não um por pessoa. Para a média de cada atendente, faça uma chamada por responsável (responsible_ids com 1 ID por chamada) e monte a tabela; ou use include_list=true e agrupe a lista por responsável e nota (a lista é paginada: confira se leu todos os ${noun} avaliados).`;
+function groupByHint(entity) {
+  const dims = entity === 'tickets' ? 'Por pessoa, cliente ou mesa' : 'Por pessoa, cliente ou canal';
+  const attended = entity === 'tickets'
+    ? 'para quantos tickets cada pessoa atendeu, use list_tickets com group_by="responsible".'
+    : 'para QUANTOS chats cada pessoa atendeu, use get_chats_attended_by_attendant.';
+  return `**${dims}:** use group_by. Ex.: 'CSAT de ${entity} por atendente no mês' → group_by="responsible". Uma chamada só: o MCP lê todas as avaliações (até 1.000) e devolve uma linha por grupo com avaliações, média e notas 1-2. Não use include_list para agrupar. responsible_ids com vários IDs soma todos num resumo só: não serve para média por pessoa. Avaliação não é atendimento: ${attended}`;
 }
 
 function withTitle(truncatedTitle, tableHead) {
@@ -497,4 +539,7 @@ function compactListRenderer(tableHead, rowFn) {
   });
 }
 
-module.exports = { runFeedbackReport, withTitle, compactListRenderer, perResponsibleHint };
+module.exports = {
+  runFeedbackReport, withTitle, compactListRenderer, groupByHint,
+  validateReportPeriod, isFutureStart, periodErrorResponse, mainErrorHint
+};

@@ -66,6 +66,8 @@ const schema = {
 
 **Sinais:** CSAT de tickets e de chats no período (média 1 a 5, mínimo de 3 avaliações), SLA de solução vencido agora (tickets abertos), consumo do ciclo atual do contrato (só para os clientes da página) e receita por hora (faturado no período ÷ horas apontadas, comparado à mediana da carteira; só com permissão de ver valores).
 
+**Receita/h vazia:** as horas são os apontamentos dos tickets do cliente com data no período (chats não contam; o apontamento fica no cliente que o ticket tinha quando foi lançado). A receita/h fica vazia por 3 motivos, escritos na célula: "< 5 h apontadas" (menos de 5 h no período), "sem faturamento no período" (tem horas, mas nada faturado) ou "valores ocultos" (seu usuário não tem permissão de ver valores). Para "quem dá mais trabalho para o que paga", o cliente com horas e sem faturamento também é resposta: cite-o, não o ignore (no sort revenue_per_hour ele aparece no fim). "0 h" não quer dizer que o cliente não foi atendido: pode ter sido só por chat ou por contrato sem apontamento.
+
 **Período:** padrão de 90 dias até hoje; máximo de 365 dias.
 
 **Ordenação (sort):** risk (padrão, pior primeiro), revenue_per_hour (menor receita por hora primeiro, para "quem dá mais trabalho para o que paga"), hours (mais horas primeiro), csat (pior avaliação primeiro).
@@ -258,6 +260,38 @@ function signalsCell(signals) {
 
 const TREND_LABELS = { worsened: 'piorou', improved: 'melhorou', same: 'igual' };
 
+// Receita/h sem valor (spec 2026-12-16): a API diz o motivo em `reason`; "—" sozinho escondia o cliente
+// com horas e sem faturamento (o caso de mais trabalho pelo que pagou). Motivo desconhecido → "—".
+const REVENUE_EMPTY_REASONS = {
+  min_hours: { cell: '— (< 5 h apontadas)', summary: n => `${n} com menos de 5 h apontadas` },
+  no_billing: { cell: '— (sem faturamento no período)', summary: n => `${n} com horas e sem faturamento no período` },
+  values_hidden: { cell: '— (valores ocultos)', summary: n => `${n} com valores ocultos` }
+};
+
+function revenueEmptyReason(signal) {
+  if (!isPlainObject(signal) || isNumber(signal.value)) return null;
+  return Object.prototype.hasOwnProperty.call(REVENUE_EMPTY_REASONS, signal.reason) ? signal.reason : null;
+}
+
+function revenuePerHourCell(signal) {
+  const reason = revenueEmptyReason(signal);
+  return reason ? REVENUE_EMPTY_REASONS[reason].cell : money(signal?.value);
+}
+
+// Linha do cabeçalho, só quando a página tem receita/h vazia com motivo conhecido.
+function revenueEmptyLine(clients) {
+  const counts = {};
+  for (const item of clients) {
+    const reason = isPlainObject(item) ? revenueEmptyReason(item.signals?.revenue_per_hour) : null;
+    if (reason) counts[reason] = (counts[reason] || 0) + 1;
+  }
+  const parts = Object.keys(REVENUE_EMPTY_REASONS).filter(r => counts[r]).map(r => REVENUE_EMPTY_REASONS[r].summary(counts[r]));
+  if (parts.length === 0) return '';
+  return `**Receita/h sem cálculo nesta página:** ${parts.join(' · ')}. ` +
+    'Horas = apontamentos dos tickets do cliente com data no período (chats não contam). ' +
+    'Cliente com horas e sem faturamento é o caso de mais trabalho para o que pagou no período; no sort revenue_per_hour ele aparece no fim.\n';
+}
+
 function clientRow(rawItem, compare) {
   const item = isPlainObject(rawItem) ? rawItem : {};
   const client = isPlainObject(item.client) ? item.client : {};
@@ -268,7 +302,7 @@ function clientRow(rawItem, compare) {
     ...(compare ? [TREND_LABELS[item.trend] || cell(item.trend)] : []),
     escapeCell(signalsCell(item.signals)),
     decimal(item.hours),
-    money(item.signals?.revenue_per_hour?.value)
+    revenuePerHourCell(item.signals?.revenue_per_hour)
   ];
   return `| ${cells.join(' | ')} |\n`;
 }
@@ -329,6 +363,7 @@ function headerText(data, clients = [], excludedClientIds = []) {
   text += excludedLine(excludedClientIds);
   text += `**Clientes:** ${count(totals.clients)} · vermelho ${count(totals.red)} · amarelo ${count(totals.yellow)} · verde ${count(totals.green)}\n`;
   text += moreClientsLine(data, clients);
+  text += revenueEmptyLine(clients);
   if (data.previous_period) {
     const worsened = isNumber(totals.worsened) ? ` · pioraram ${count(totals.worsened)} na carteira inteira` : '';
     text += `**Comparação:** faixa anterior de ${range(data.previous_period)} (tendência só com CSAT e receita/h)${worsened}\n`;

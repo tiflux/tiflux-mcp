@@ -144,10 +144,10 @@ Qualquer cliente MCP funciona com o servidor hospedado:
 
 ## Funcionalidades
 
-- **Tickets**: criar, consultar, atualizar, fechar, cancelar, reabrir e listar tickets com filtros avançados — incluindo transferência de mesa, histórico de estágios e SLA; cumprimento de SLA (percentual de SLA de solução e de atendimento cumprido nos tickets fechados) do recorte, por responsável e por mesa, e total de solicitantes únicos, numa consulta (`list_tickets` com `group_by` `sla`, `responsible,sla`, `desk,sla` e `requestor`); contagem por canal de criação (WhatsApp, e-mail, web…) numa consulta (`list_tickets` com `group_by` `origin`); chats vinculados ao ticket e nome de quem o criou (`get_ticket`); relatório de avaliações de atendimento (CSAT) com comparação de período (`get_tickets_feedback_report`); valores extras cobrados do cliente, com faturado × a faturar (`list_ticket_extra_values`), custos internos da operação (`list_ticket_internal_costs`) e deslocamentos e caronas lançados no ticket, com os totais avulsos × contrato (`list_ticket_shift_entries`), somente leitura; agrupar um ticket em outro, com o agrupado cancelado (`merge_ticket`, irreversível)
+- **Tickets**: criar, consultar, atualizar, fechar, cancelar, reabrir e listar tickets com filtros avançados — incluindo transferência de mesa, histórico de estágios e SLA; cumprimento de SLA (percentual de SLA de solução e de atendimento cumprido nos tickets fechados) do recorte, por responsável e por mesa, e total de solicitantes únicos, numa consulta (`list_tickets` com `group_by` `sla`, `responsible,sla`, `desk,sla` e `requestor`); contagem por canal de criação (WhatsApp, e-mail, web…) numa consulta (`list_tickets` com `group_by` `origin`); chats vinculados ao ticket e nome de quem o criou (`get_ticket`); relatório de avaliações de atendimento (CSAT) com comparação de período, também agrupado por atendente, cliente ou mesa numa consulta (`get_tickets_feedback_report` com `group_by`); valores extras cobrados do cliente, com faturado × a faturar (`list_ticket_extra_values`), custos internos da operação (`list_ticket_internal_costs`) e deslocamentos e caronas lançados no ticket, com os totais avulsos × contrato (`list_ticket_shift_entries`), somente leitura; agrupar um ticket em outro, com o agrupado cancelado (`merge_ticket`, irreversível)
 - **Comunicações internas e respostas**: criar, listar, editar e excluir comunicações internas e respostas de tickets, com anexos (até 10 arquivos de 25MB cada); registrar resposta em nome do cliente (`create_client_answer`, só Administrador)
 - **Apontamentos de horas**: criar, corrigir (`update_appointment`, com o antes e o depois do que mudou) e listar apontamentos de trabalho em tickets; listagem global por período com filtros server-side (`list_appointments_global`); relatório agregado de apoio N2 por técnico e mesa com totalizadores (`list_appointments_report`); pré-apontamentos (cronômetros em andamento) via `list_pre_appointments`; iniciar e pausar o cronômetro de apontamento do ticket, como o botão "Play apontamento" (`control_pre_appointment`, vale para o usuário autenticado). O detalhe de valorização mostra o aditivo do contrato (número, versão e modalidade).
-- **Chats (WhatsApp)**: listar caixa de entrada/meus/em atendimento/arquivados, ler o conteúdo/mensagens de um chat (`list_chat_messages`, incluindo a transcrição já existente dos áudios e, com `include_image_transcription`, a descrição das imagens já descritas pelo Agente de IA ou pela triagem — sem gerar texto novo nem consumir créditos; exige acesso aos recursos de IA do TiFlux), transferir e vincular chats, enviar mensagens, finalizar e cancelar atendimentos (`cancel_chat` — sem ticket nem item de catálogo); relatório de avaliações de atendimento (CSAT) com comparação de período (`get_chats_feedback_report`)
+- **Chats (WhatsApp)**: listar caixa de entrada/meus/em atendimento/arquivados, ler o conteúdo/mensagens de um chat (`list_chat_messages`, incluindo a transcrição já existente dos áudios e, com `include_image_transcription`, a descrição das imagens já descritas pelo Agente de IA ou pela triagem — sem gerar texto novo nem consumir créditos; exige acesso aos recursos de IA do TiFlux), transferir e vincular chats, enviar mensagens, finalizar e cancelar atendimentos (`cancel_chat` — sem ticket nem item de catálogo); relatório de avaliações de atendimento (CSAT) com comparação de período, também agrupado por atendente, cliente ou canal numa consulta (`get_chats_feedback_report` com `group_by`); chats atendidos por atendente no período (`get_chats_attended_by_attendant`)
 - **Clientes**: CRUD completo — dados cadastrais, mesas e grupos técnicos vinculados, usuários do portal e permissões de e-mail; saúde da carteira com faixa por cliente (vermelho, amarelo, verde) e o motivo de cada faixa (`get_clients_health_report`); arquivos anexados ao cadastro do cliente, lista e detalhe com link temporário (`list_client_files`, `get_client_file`; só leitura)
 - **Usuários/Agentes** (admin): criar, consultar e atualizar agentes/atendentes — incluindo licenças, grupo técnico por nome e ativar/inativar (requer chave de administrador); atualizar o próprio perfil — nome, ramal e telefone (`update_my_profile`; troca de e-mail bloqueada no MCP)
 - **Solicitantes**: buscar, criar, atualizar, excluir (`delete_requestor`) e gerenciar solicitantes, com resolução automática de nome/e-mail ao abrir tickets
@@ -996,7 +996,21 @@ Buckets (atual/anterior): 2026-01:10/8 · 2026-02:5/4
 ### get_tickets_feedback_report
 Relatório de avaliações de atendimento (CSAT) de tickets com comparação automática de período. Retorna métricas de satisfação (média, avaliados, finalizados, taxa de resposta) com deltas entre dois períodos, e opcionalmente a lista de tickets avaliados com comentários.
 
-**Average per person (v2.81.0):** `responsible_ids` with several IDs returns **one summed summary**, not one per person (the API has no grouping by responsible). For each attendant's average, call once per responsible (`responsible_ids` with 1 ID) — or use `include_list=true` and group the list by responsible and rating (the list is paginated). With `include_list` in `compact`, the list is one line per item: `ticket|cliente|responsavel|mesa|nota|data|comentario`.
+**Group by attendant, client, or desk (`group_by`, v2.97.0):** one call returns one row per group with evaluations, average (2 decimals) and ratings 1-2 (count and %). Values: `responsible`, `client`, `desk`. The MCP reads the evaluation list itself (200 per page, up to **5 pages = 1,000 evaluations**, 2 pages at a time, within a 40 s budget counted from the start of the call; each page has one attempt of `min(50 s, time left)` and is not requested with less than 5 s left) and groups by ID (the name is the label; a missing responsible/client shows as "Sem atendente"/"Sem cliente"). Order: groups with 3+ evaluations by average ascending (worst first, ties by more evaluations), then the groups with fewer than 3, marked `poucas avaliações`. A coverage line is always shown: `Cobertura: todas as 340 avaliações do período.` or, when partial, `Cobertura: 1.000 de 1.340 avaliações lidas (5 páginas); grupos calculados sobre o lido.` with the reason (page cap, time, or a page that timed out) and how to reduce the cut (shorter period or a filter). With `group_by`, `include_list`/`offset`/`limit` are ignored (summary + group table, no item list); the comparison period stays only in the total (groups are for the main period). A value outside the enum is a local `Problema`/`Como resolver` error, without calling the API. A page-1 error (403/422/timeout) keeps the usual error; an API error on a later page (e.g. `429`) is also an error, naming the page (`página N da lista do período principal`), and stops the pages not yet requested; a timeout/network failure on a later page becomes a partial result. An evaluation repeated between pages (the list moved during the read) is counted once. Above ~40k characters (e.g. `group_by="client"` with hundreds of clients) the table is cut at the end of a row, with a line saying how many groups were left out (the best-rated and the ones with few evaluations). The table is the same in `rich` and `compact`.
+
+```
+**Por atendente** (período principal; comparação só no total)
+Cobertura: todas as 340 avaliações do período.
+| Atendente | Avaliações | Média | Notas 1-2 |
+|---|---|---|---|
+| Ana (#12) | 48 | 3,90 | 6 (12,5%) |
+| Bruno (#15) | 3 | 4,33 | 0 (0%) |
+| Carla (#20) | 2 | 5,00 | 0 (0%) · poucas avaliações |
+```
+
+`responsible_ids` with several IDs still returns **one summed summary** (not one per person): use `group_by` for per-person averages. **Evaluation is not attendance:** for how many tickets each person handled, use `list_tickets` with `group_by="responsible"`.
+
+With `include_list` in `compact`, the list is one line per item: `ticket|cliente|responsavel|mesa|nota|data|comentario`.
 
 **When to use vs other tools:**
 - **CSAT / satisfaction ratings for TICKETS** → `get_tickets_feedback_report` (this tool)
@@ -1037,6 +1051,7 @@ Relatório de avaliações de atendimento (CSAT) de tickets com comparação aut
 - `responsible_ids` (string, optional): Comma-separated responsible user IDs (max 15). Applied to both calls (main + comparison).
 - `desk_ids` (string, optional): Comma-separated desk IDs (max 15; duplicates removed). Applied to both calls. A desk your API key can't access returns a 403 from the API naming the desk — the response says so instead of the generic "admin permission" hint.
 - `client_ids` (string, optional): Comma-separated client IDs (max 15; duplicates removed). Applied to both calls.
+- `group_by` (string, optional, v2.97.0): `responsible`, `client` or `desk` — one row per group (see above). Ignores `include_list`/`offset`/`limit`.
 
 > Department and technical group filters don't exist in the **tickets** report (the API rejects `department_ids` with 400) — they belong to `get_chats_feedback_report`. If `department_ids` or `technical_group_ids` is sent anyway (e.g. a client with an old cached schema), the MCP returns a local error without calling the API — instead of silently returning the whole organization's report.
 
@@ -1055,6 +1070,15 @@ Relatório de avaliações de atendimento (CSAT) de tickets com comparação aut
   "end_date": "2026-07-31",
   "desk_ids": "42013",
   "include_list": true
+}
+```
+
+**Example — worst-rated clients of the month (`group_by`):**
+```json
+{
+  "start_date": "2026-07-01",
+  "end_date": "2026-07-31",
+  "group_by": "client"
 }
 ```
 
@@ -1092,6 +1116,8 @@ Close a specific ticket in Tiflux. Preconditions enforced by the API (the desk d
 **Batch (v2.81.0, v2.95.0):** Works on one ticket per call. A batch takes 3 steps: 1) list with `list_tickets` (`limit` up to 200) and follow the pages until the whole filter is covered, without waiting for the user to ask for "próximos"; 2) before executing, show a summary: the action, the filters used, the total ("são N tickets") and a few examples (number and title); 3) call once per ticket; a failure on one does not stop the others. Confirmation: if the platform already confirms writes with an execute button, call and show the summary alongside, without asking by text; otherwise, ask to confirm the summary before calling.
 
 **One reason at a time and batch preparation (v2.95.0):** the API refuses with ONE reason at a time (it stops at the first failed precondition): after fixing it, another may come. Order to prepare a ticket: 1) take it out of the first stage (`update_ticket` `stage_name`; the first stage also refuses appointments); 2) add the appointment if the desk requires it (`create_appointment`, with the real time given by the user); 3) set the responsible and catalog item if missing; 4) close. In a batch, tickets of the same desk usually share the same block: when one fails, tell the user the block and propose preparing the remaining ones (saying how many), not only the one that failed; prepare only after confirmation. For a batch, in 3 steps: 1) list with `list_tickets` (`limit` up to 200) and follow the pages (`offset` 2, 3...) until the whole filter is covered, without waiting for the user to ask for "próximos"; 2) before executing, show a summary: the action, the filters used (desk, client, period, stage), the total ("são N tickets") and a few examples (number and title), adjusting the filter if they don't match the request; 3) call once per ticket (same batch sentence in `cancel_ticket`, `reopen_ticket` and `update_ticket`). Confirmation: if the platform already confirms writes with an execute button, call and show the summary alongside, without asking by text; otherwise, ask to confirm the summary before calling. On a 422, after `**Como resolver:**` and the details, the error ends with an italic line: *A API informa um motivo por vez; outro pode aparecer depois deste. Num lote, os demais tickets da mesma mesa provavelmente têm o mesmo bloqueio: proponha ao usuário preparar os demais antes de fechar de novo.* (italic and after `Como resolver`, so it is not read as the refusal reason).
+
+**Desk that requires appointments (v2.97.0):** before closing in batch, check the desk's **Apontamento** column in `list_desks`: if it says `exige p/ fechar`, every ticket without an appointment will be refused. Ask the user for the real times before trying to close. When the 422 says `at least one appointment to close this ticket`, the batch line at the end is replaced by: *Esta mesa exige apontamento para fechar: todo ticket dela sem apontamento vai ser recusado do mesmo jeito. Não tente fechar os outros tickets desta mesa agora. Diga ao usuário quantos faltam e peça o horário real de cada atendimento (create_appointment); feche depois de apontar.* (also italic and after `Como resolver`). Other refusals keep the line above.
 
 **New in v2.79.0:** the internal-desk refusal (`There must be at least one internal communication to close this ticket`) gets `**Como resolver:**` pointing to `create_internal_communication` (the agent no longer tries `create_ticket_answer`, which does not satisfy it).
 
@@ -1532,6 +1558,8 @@ Portfolio health: one band per client (`red`, `yellow`, `green`) and the signals
 
 **Output:** compact table (client, band, trend with `compare`, signals in attention/critical with their numbers, hours, revenue per hour), with `compare` how many got worse in the whole portfolio (`totals.worsened`, when the API sends it), a "Critérios" line with the thresholds returned by the API, a note that contract usage is computed only for the page (`consumption_scope: page`) and, without the "view values" permission, a note that values are hidden.
 **`structuredContent`:** the result also carries the API JSON in `structuredContent` (alongside the text `content`), for programmatic consumers, with the shape declared in the tool's `outputSchema`. The fields `internal_costs`, `volume` and `signals.revenue_per_hour.billed` are dropped from it, but this is not a confidentiality guarantee: the billed amount can still be derived from `signals.revenue_per_hour.value × hours` (the text also shows Horas and Receita/h). Whether values are visible at all is decided by the API (`values_visible`, "view values" permission). If the API returns a payload outside the declared `outputSchema`, the result carries only the text (no `structuredContent`), so clients that validate it still get the answer. Missing numbers render as "—", never as 0. A 404 (the environment's API did not find the route, e.g. an outdated environment) says the report is unavailable and that retrying will not help.
+
+**Empty revenue per hour (v2.97.0):** hours are the appointments of the client's tickets dated in the period (chats do not count; the appointment stays with the client the ticket had when it was logged). When `signals.revenue_per_hour.value` is null, the cell says why: `— (< 5 h apontadas)` (`min_hours`), `— (sem faturamento no período)` (`no_billing`, hours but nothing billed) or `— (valores ocultos)` (`values_hidden`); an unknown or missing reason stays `—`. When the page has any of these, a header line right after `**Clientes:**`/`**Mais clientes:**` counts them: `**Receita/h sem cálculo nesta página:** 2 com menos de 5 h apontadas · 1 com horas e sem faturamento no período. Horas = apontamentos dos tickets do cliente com data no período (chats não contam). Cliente com horas e sem faturamento é o caso de mais trabalho para o que pagou no período; no sort revenue_per_hour ele aparece no fim.` For "who costs the most work for what they pay", the clients with hours and no billing are also an answer. "0 h" does not mean the client was not served (it may have been only by chat, or a contract without appointments). `structuredContent` is unchanged (the `reason` was already there).
 
 **More than 50 clients (v2.95.0):** a page brings at most 50 clients. When there is a next page, a line right below `**Clientes:**` says how many are shown and asks to offer the next page: `**Mais clientes:** esta página mostra 50 de 230. Diga isso ao usuário e ofereça a próxima página (chame de novo com offset: 2 e os mesmos filtros).` When `totals.red` is larger than the red clients on the page, it adds `Vermelhos: 50 nesta página de 72 na carteira; os demais vêm nas próximas páginas.` (omitted when the page has more reds than `totals.red`, which can happen because contract usage only counts on the page). To list every red client, use `sort: risk` and follow the pages until the first yellow one.
 
@@ -3190,7 +3218,21 @@ Cancelar (descartar) um chat (`PUT /chats/{id}/cancel`, sem body). A API respond
 ### get_chats_feedback_report
 Relatório de avaliações de atendimento (CSAT) de chats com comparação automática de período. Retorna métricas de satisfação (média, avaliados, finalizados, taxa de resposta) com deltas entre dois períodos, e opcionalmente a lista de chats avaliados.
 
-**Average per person (v2.81.0):** `responsible_ids` with several IDs returns **one summed summary**, not one per person. For each attendant's average, call once per responsible (`responsible_ids` with 1 ID) — or use `include_list=true` and group the list by responsible and rating. With `include_list` in `compact`, the list is one line per item: `id|cliente|responsavel|nota|ultima_msg_cliente(aprox_avaliacao)|ticket`.
+**Group by attendant, client, or channel (`group_by`, v2.97.0):** one call returns one row per group with evaluations, average (2 decimals) and ratings 1-2 (count and %). Values: `responsible`, `client`, `origin` (channel, same vocabulary as the chat `origin`, e.g. `whatsapp`). The MCP reads the evaluation list itself (200 per page, up to **5 pages = 1,000 evaluations**, 2 pages at a time, within a 40 s budget counted from the start of the call; each page has one attempt of `min(50 s, time left)` and is not requested with less than 5 s left) and groups by ID (the name is the label; a missing responsible/client shows as "Sem atendente"/"Sem cliente"). Order: groups with 3+ evaluations by average ascending (worst first, ties by more evaluations), then the groups with fewer than 3, marked `poucas avaliações`. A coverage line is always shown: `Cobertura: todas as 340 avaliações do período.` or, when partial, `Cobertura: 1.000 de 1.340 avaliações lidas (5 páginas); grupos calculados sobre o lido.` with the reason (page cap, time, or a page that timed out) and how to reduce the cut (shorter period or a filter). With `group_by`, `include_list`/`offset`/`limit` are ignored (summary + group table, no item list); the comparison period stays only in the total (groups are for the main period). A value outside the enum is a local `Problema`/`Como resolver` error, without calling the API. A page-1 error (403/422/timeout) keeps the usual error; an API error on a later page (e.g. `429`) is also an error, naming the page (`página N da lista do período principal`), and stops the pages not yet requested; a timeout/network failure on a later page becomes a partial result. An evaluation repeated between pages (the list moved during the read) is counted once. Above ~40k characters (e.g. `group_by="client"` with hundreds of clients) the table is cut at the end of a row, with a line saying how many groups were left out (the best-rated and the ones with few evaluations). The table is the same in `rich` and `compact`.
+
+```
+**Por atendente** (período principal; comparação só no total)
+Cobertura: todas as 340 avaliações do período.
+| Atendente | Avaliações | Média | Notas 1-2 |
+|---|---|---|---|
+| Ana (#12) | 48 | 3,90 | 6 (12,5%) |
+| Bruno (#15) | 3 | 4,33 | 0 (0%) |
+| Carla (#20) | 2 | 5,00 | 0 (0%) · poucas avaliações |
+```
+
+`responsible_ids` with several IDs still returns **one summed summary** (not one per person): use `group_by` for per-person averages. **Evaluation is not attendance:** for how many chats each person handled, use `get_chats_attended_by_attendant`.
+
+With `include_list` in `compact`, the list is one line per item: `id|cliente|responsavel|nota|ultima_msg_cliente(aprox_avaliacao)|ticket`.
 
 **When to use vs other tools:**
 - **CSAT / satisfaction ratings for CHATS** → `get_chats_feedback_report` (this tool)
@@ -3234,12 +3276,22 @@ Relatório de avaliações de atendimento (CSAT) de chats com comparação autom
 - `responsible_ids` (string, optional): Comma-separated responsible user IDs (max 15). Applied to both calls (main + comparison).
 - `department_ids` (string, optional): Comma-separated department IDs (max 15). Applied to both calls.
 - `technical_group_ids` (string, optional): Comma-separated technical group IDs (max 15). Applied to both calls.
+- `group_by` (string, optional, v2.97.0): `responsible`, `client` or `origin` — one row per group (see above). Ignores `include_list`/`offset`/`limit`.
 
 **Example — compare this week vs last week:**
 ```json
 {
   "start_date": "2026-07-07",
   "end_date": "2026-07-13"
+}
+```
+
+**Example — CSAT of chats per attendant in the month (`group_by`):**
+```json
+{
+  "start_date": "2026-07-01",
+  "end_date": "2026-07-31",
+  "group_by": "responsible"
 }
 ```
 
@@ -3271,19 +3323,57 @@ Relatório de avaliações de atendimento (CSAT) de chats com comparação autom
 *✅ Dados obtidos da API TiFlux em tempo real*
 ```
 
+### get_chats_attended_by_attendant
+How many chats each attendant handled in the period (v2.97.0). Use for "how many chats did each one handle?" / "chat volume per attendant". It is **not** the evaluation report: for rating/CSAT per attendant use `get_chats_feedback_report` with `group_by="responsible"`.
+
+**Cut:** handled = chats **finished** (not cancelled) in the period in which the person was the **last** attendant. A transferred chat counts only for whoever finished it. For a user who is not an administrator and has no WhatsApp license, WhatsApp chats are left out of the count (API rule). Dates are whole days in the organization's time zone; a single day (`start_date == end_date`) is accepted; a start after today is refused.
+
+**How it works:** one `GET /reports/feedbacks/chats` summary call per person (`responsible_ids` with 1 ID, no list), 3 at a time, within a 40 s budget (each call: one attempt of `min(50 s, time left)`). A person that did not fit in the budget (or whose call timed out) shows as `não calculado (tempo)`, and a connection failure (or an unexpected exception, logged) as `não calculado (falha de rede)`, with a line telling to call again only with them; the total does not include them. Any other API error in any call (403, 422, 429, 500, 503...) discards all rows and returns that error (`Código`/`Mensagem` + hint), like the evaluation report; the people not yet requested are not called (protects the organization's quota): call again later or with fewer people. Requires administrator/reports permission.
+
+**Attendant name:** the summary has no name, so the table shows `#id`. Resolve names (and the IDs) beforehand with `search_technical_user` or `list_technical_group_users`.
+
+**Parameters:**
+- `start_date` (string, required): Start of the period (YYYY-MM-DD)
+- `end_date` (string, required): End of the period (YYYY-MM-DD)
+- `responsible_ids` (string, required): Comma-separated attendant IDs, 1 to 15 (duplicates removed; non-integer → local error). For more than 15, split into calls of up to 15.
+- `department_ids` (string, optional): Comma-separated department IDs (max 15), applied to every call
+- `technical_group_ids` (string, optional): Comma-separated technical group IDs (max 15), applied to every call
+
+**Example:**
+```json
+{
+  "start_date": "2026-12-01",
+  "end_date": "2026-12-15",
+  "responsible_ids": "12,15,20"
+}
+```
+
+**Response example:**
+```markdown
+**Chats atendidos por atendente** (2026-12-01 a 2026-12-15)
+Recorte: atendidos = chats finalizados (não cancelados) no período em que a pessoa foi o **último** atendente. Chat transferido conta só para quem finalizou.
+
+| Atendente | Atendidos (finalizados) | Avaliados | Média | Taxa de resposta |
+|---|---|---|---|---|
+| #15 | 120 | 40 | 4,00 | 33,3% |
+| #12 | 80 | 20 | 4,50 | 25% |
+| #20 | 0 | 0 | — | — |
+| **Total** | 200 | 60 | 4,17 | — |
+```
+
 ## Desk Tools
 
 Explore and inspect desks (service queues) without leaving the chat. Use `list_desks` to discover available desks, `get_desk` to inspect full configuration, `list_desk_priorities` to discover priority IDs before creating tickets, and `list_desk_services_catalogs` to list service catalog containers linked to a desk.
 
 ### list_desks
-Listar mesas (desks) disponiveis no tenant para descoberta e exploracao. Retorna tabela com id, nome, display name, status ativo e tipo de atendimento. Use antes de criar tickets ou para explorar quais mesas existem. Para localizar uma mesa por nome (parcial/fuzzy), use `get_desk` com `desk_name`.
+Listar mesas (desks) disponiveis no tenant para descoberta e exploracao. Retorna tabela com id, nome, display name, status ativo e a coluna **Apontamento** (tipo de apontamento da mesa). Use antes de criar tickets ou para explorar quais mesas existem. Para localizar uma mesa por nome (parcial/fuzzy), use `get_desk` com `desk_name`.
 
 **Parameters:**
 - `active` (boolean, optional): Filter active (`true`) or inactive (`false`) desks. Default: `true` (active only)
 - `limit` (number, optional): Results per page (default: 20, max: 200)
 - `offset` (number, optional): Page number (default: 1)
 
-**Returns:** Markdown table with `id`, `name`, `display_name`, active status and `appointment_type`.
+**Returns:** Markdown table with `id`, `name`, `display_name`, active status and the **Apontamento** column (v2.97.0): the desk's `appointment_type` in Portuguese (`com valorização`, `sem valorização`, `sem apontamentos`), with `· exige p/ fechar` when every ticket of the desk needs at least one appointment to be closed (any type other than `Without Appointments`). Intentional change: the column used to be labeled "Tipo de Atendimento" and showed the raw English value, although it always carried `appointment_type`.
 
 **Example:**
 ```json
@@ -3306,7 +3396,7 @@ Accepts `desk_id` (direct) **or** `desk_name` (fuzzy, uses the same Smart Name R
 
 **Returns:** Markdown with sections covering:
 - **Identificacao**: name, display name, description, active status, internal desk flag, receiving new tickets
-- **Atendimento**: appointment type, attendance type, permissions, cancelable tickets, feedback, e-mail settings, desk exchange
+- **Atendimento**: appointment type (v2.97.0: in Portuguese with the closing rule, e.g. `com valorização (todo ticket precisa de ao menos 1 apontamento para fechar)` or `sem apontamentos (fechar não exige apontamento)`; `get_ticket` shows the same value in its "Tipo de apontamento" line), attendance type, permissions, cancelable tickets, feedback, e-mail settings, desk exchange
 - **SLA**: SLA active flag, SLA goal, can stop SLA, SLA time tracking
 - **Comportamento de tickets**: ticket review settings, reopening rules, time limits, billing behavior
 - **Campos obrigatorios no formulario**: service catalog requirements and the desk's `required_fields` — fields required on ticket opening **and** closing. The API returns a flat object of booleans; only the `true` keys are listed, with Portuguese labels: `requestor_name` → Nome do solicitante, `requestor_email` → E-mail do solicitante, `requestor_telephone` → Telefone do solicitante, `requestor_ramal` → Ramal do solicitante, `equipment_id` → Grupo de recurso, `attachment_file` → Anexo (unknown/legacy keys, e.g. `services_catalog_id`, appear with the raw name). No `true` key → `Nenhum`; `null` → line omitted. **Fixed in v2.50.1:** previously shown as `[object Object]`.
@@ -5787,9 +5877,9 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `GET /contract-groups/{id}/histories` - Same history for a contract group (`get_contract_history` with `contract_group_id`). Same shape, pagination and permissions.
 - `GET /contracts/readjustments` - Readjustment board: contracts and groups whose current rider ends by the end of the month of `date` (required, `YYYY-MM-DD`), with the rider's values (`list_contract_readjustments`, new 2026-10-22). Filters `client_ids` (CSV) and `contract_type_id`; `offset`/`limit` ≤ 200; `X-Total-Items`. Requires **"Faturar serviços avulsos e contratos"** (role billing, organization-wide) + Tickets License.
 - `GET /contracts/{id}/usage` - Consumption and balance per billing cycle of an individual contract (`get_contract_usage`, new 2026-10-06). Up to 3 cycles, most recent first, up to an optional `base_date`. No group-level equivalent in the API v2. Requires "Visualizar contratos" (atendente) or "Visualizar contrato" (usuário-cliente) permission + Tickets License.
-- `GET /reports/feedbacks/chats` - Chats satisfaction/feedback report (`get_chats_feedback_report`). Days cut in the organization's time zone; `503` (`error_code` 50302) when the summary cannot be computed (v2.96.0). Returns `summary` (rating_average, chats_evaluated, chats_finished, clients_evaluated, answers_percentage); optional `chats_list` with `chats_list=true`. Requires administrator/reports permission (403 for non-admin). `responsible_ids` with several IDs returns one summed summary (no per-person grouping).
+- `GET /reports/feedbacks/chats` - Chats satisfaction/feedback report (`get_chats_feedback_report`). Days cut in the organization's time zone; `503` (`error_code` 50302) when the summary cannot be computed (v2.96.0). Returns `summary` (rating_average, chats_evaluated, chats_finished, clients_evaluated, answers_percentage); optional `chats_list` with `chats_list=true`. Requires administrator/reports permission (403 for non-admin). `responsible_ids` with several IDs returns one summed summary (no per-person grouping): `group_by` (v2.97.0) reads the list (`chats_list=true`, `limit=200`, up to 5 pages) and groups in the MCP. Also used by `get_chats_attended_by_attendant` (one summary call per attendant, `chats_finished` = handled).
 - `GET /reports/clients/health` - Portfolio health report (`get_clients_health_report`). Params: `start_date`, `end_date` (default 90 days, max 365), `client_ids`, `sort` (`risk`|`revenue_per_hour`|`hours`|`csat`), `compare`, `offset`, `limit` (default 50, max 50). Returns `period`, `previous_period` (with `compare`), `values_visible`, `consumption_scope: "page"`, `criteria`, `totals` (with `worsened` for the whole portfolio when `compare`), `pagination` and `clients[]` with `band`, `previous_band`/`comparable_band`/`trend` (with `compare`), `signals` (`csat_tickets`, `csat_chats`, `sla_now`, `consumption`, `revenue_per_hour`, each with `status` and `reason` when `no_data`), `volume`, `hours`, `internal_costs`. Requires `administrative_reports` + tickets license (403 `40301`/`40304`). `client_ids` outside the user's scope → 403 `40302` (`Found not permitted clients: [ids]`); the tool retries once with only the allowed IDs (MCP sends up to 50).
-- `GET /reports/feedbacks/tickets` - Tickets satisfaction/feedback report (`get_tickets_feedback_report`). Same structure as chats; list items use `tickets_list=true`, `rating` (integer), `revised_in_time` (timestamp), `comments` (plural, may be `""`), `desk_id`/`desk_name`, `ticket_number`/`ticket_title` (the item `id` is the evaluation id, not the ticket number). Filters: `client_ids`, `responsible_ids`, `desk_ids` (`department_ids` → 400; desk without access → 403 `40302`). Requires administrator/reports permission (403 for non-admin). `responsible_ids` with several IDs returns one summed summary (no per-person grouping).
+- `GET /reports/feedbacks/tickets` - Tickets satisfaction/feedback report (`get_tickets_feedback_report`). Same structure as chats; list items use `tickets_list=true`, `rating` (integer), `revised_in_time` (timestamp), `comments` (plural, may be `""`), `desk_id`/`desk_name`, `ticket_number`/`ticket_title` (the item `id` is the evaluation id, not the ticket number). Filters: `client_ids`, `responsible_ids`, `desk_ids` (`department_ids` → 400; desk without access → 403 `40302`). Requires administrator/reports permission (403 for non-admin). `responsible_ids` with several IDs returns one summed summary (no per-person grouping): `group_by` (v2.97.0) reads the list (`tickets_list=true`, `limit=200`, up to 5 pages) and groups in the MCP.
 - `GET /reports/billings/history` - Billing history report (`get_billings_history`). Returns paginated array of billing records with `billing_id`, `billing_date`, `client_id`, `client_name`, `due_date`, `nfe_number`, `paid`, `real_value`, `reversal`, `contracts[]` (`id`, `name`, `kind`). Filters: `billing_start_date`/`billing_end_date` (pair), `due_start_date`/`due_end_date` (pair), `client_id`, `nfe_number`, `ticket_number`, `contract_id`, `contract_group_id`, `_type` (billed|reversed|paid). Header `X-Total-Items` for total count. Requires "Faturar serviços avulsos e contratos" permission + Tickets license (403 code `40301` without permission, `40304` without license).
 - `GET /reports/billings/cycles` - Installments (cycles) of contracts and groups (`list_billing_cycles`). Paginated array with `id`, `billing_date`, `due_date`, `billing_id` (null = pending), `closing_cicle`, `only_surplus`, `contract` (`id`, `name`, `kind`), `contract_rider_id`, `contract_value`/`surplus_value` (null until billed). Filters: `contract_id`, `contract_group_id`, `client_id`, `billing_start_date`/`billing_end_date` (pair), `_type` (billed|pending). Header `X-Total-Items`. Same permission and license as the history (`40301`/`40304`).
 - `GET /reports/billings/pending` - Installments not yet billed, with calculated value (`list_pending_billings`). Paginated array with `kind`, `id` (contract or group), `name`, `client`, `modality` (int), `period` (months), `billing_date`, `due_date`, `closing_cicle`, `only_surplus`, `discount_type`/`discount_value` (percentage as a fraction), `contract_value`, `tax` ("valor fixo mensal"), `surplus_value`, `value`, `value_with_discount`. Filters: `date`, `date_type` (base|due), `client_id`, `contract_id`, `contract_group_id`. Excludes one-off values, extras, travel shifts, automatic-billing contracts and clients in a running batch billing. Header `X-Total-Items`. Same permission and license (`40301`/`40304`).

@@ -18,18 +18,14 @@ const { htmlToMarkdown } = require('../_shared/htmlToMarkdown');
 const { LAST_ANSWER_TYPE_LABELS } = require('../_shared/ticketLabels');
 const { signedUrlExpiry } = require('../_shared/signedUrl');
 const { originLabel } = require('../_shared/chatFields');
+const { appointmentTypeWithCloseRule } = require('../_shared/deskLabels');
 
 // Teto da descricao no rich (H17): descricoes longas estouravam a resposta sem aviso.
 const RICH_DESCRIPTION_MAX = 8000;
 
 // Rotulos de enums crus da API (H17). Valor fora do mapa sai como veio.
-// LAST_ANSWER_TYPE_LABELS vive em _shared/ticketLabels (tambem usado pelo list_tickets).
-const APPOINTMENT_TYPE_LABELS = {
-  'Appointments with Valorization': 'com valorização',
-  'Appointments with no Valorization': 'sem valorização',
-  'Without Appointments': 'sem apontamentos'
-};
-
+// LAST_ANSWER_TYPE_LABELS vive em _shared/ticketLabels (tambem usado pelo list_tickets);
+// o tipo de apontamento da mesa (com a regra de fechamento) em _shared/deskLabels.
 function labelOf(map, value) {
   return Object.prototype.hasOwnProperty.call(map, value) ? map[value] : value;
 }
@@ -425,7 +421,7 @@ function formatTicket(ticketNumber, ticket, v, { createdByName } = {}) {
     deskInfo += `  • Nome interno: ${ticket.desk.name || 'N/A'}\n`;
     deskInfo += `  • Ativa: ${ticket.desk.active ? 'Sim' : 'Não'}\n`;
     if (ticket.desk.appointment_type) {
-      deskInfo += `  • Tipo de apontamento: ${labelOf(APPOINTMENT_TYPE_LABELS, ticket.desk.appointment_type)}\n`;
+      deskInfo += `  • Tipo de apontamento: ${appointmentTypeWithCloseRule(ticket.desk.appointment_type)}\n`;
     }
   }
 

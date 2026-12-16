@@ -111,6 +111,17 @@ const FEEDBACK_ENTITY_FILTERS = {
   }
 };
 
+/** Valores de `group_by` aceitos por entidade (spec 2026-12-16). */
+const FEEDBACK_GROUP_BY = {
+  chats: ['responsible', 'client', 'origin'],
+  tickets: ['responsible', 'client', 'desk']
+};
+
+const FEEDBACK_GROUP_BY_DESCRIPTION = {
+  chats: 'Agrupa as avaliações do período principal: responsible (por atendente), client (por cliente) ou origin (por canal). Ex.: "CSAT de chats por atendente no mês" → group_by="responsible". Uma chamada só: o MCP lê até 1.000 avaliações e devolve uma linha por grupo (avaliações, média, notas 1-2). Com group_by, include_list/offset/limit são ignorados; a comparação fica só no total.',
+  tickets: 'Agrupa as avaliações do período principal: responsible (por atendente), client (por cliente) ou desk (por mesa). Ex.: "clientes com pior CSAT de tickets" → group_by="client". Uma chamada só: o MCP lê até 1.000 avaliações e devolve uma linha por grupo (avaliações, média, notas 1-2). Com group_by, include_list/offset/limit são ignorados; a comparação fica só no total.'
+};
+
 /** Chaves de filtro (*_ids) repassadas à API por entidade, na ordem do eco. */
 const FEEDBACK_FILTER_KEYS = {
   chats: ['responsible_ids', 'department_ids', 'technical_group_ids'],
@@ -162,7 +173,12 @@ function feedbackReportSchemaProperties(includeListDescription, entity) {
       type: 'string',
       description: 'IDs dos responsáveis separados por vírgula (máximo 15). Aplicado às 2 chamadas (principal + comparação).'
     },
-    ...FEEDBACK_ENTITY_FILTERS[entity]
+    ...FEEDBACK_ENTITY_FILTERS[entity],
+    group_by: {
+      type: 'string',
+      enum: FEEDBACK_GROUP_BY[entity],
+      description: FEEDBACK_GROUP_BY_DESCRIPTION[entity]
+    }
   };
 }
 
@@ -173,5 +189,6 @@ module.exports = {
   finishedAtFilterSchemaProperties,
   paginationSchemaProperties,
   feedbackReportSchemaProperties,
-  FEEDBACK_FILTER_KEYS
+  FEEDBACK_FILTER_KEYS,
+  FEEDBACK_GROUP_BY
 };

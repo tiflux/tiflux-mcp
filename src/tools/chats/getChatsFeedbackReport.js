@@ -23,7 +23,8 @@
  * Chaves não-admin recebem 403 com error_code 40301.
  */
 
-const { runFeedbackReport, withTitle, compactListRenderer, perResponsibleHint } = require('../_shared/feedbackReport');
+const { runFeedbackReport, withTitle, compactListRenderer, groupByHint } = require('../_shared/feedbackReport');
+const { originLabel } = require('../_shared/chatFields');
 const { feedbackReportSchemaProperties, FEEDBACK_FILTER_KEYS } = require('../_shared/schemaProps');
 const { row, renderWithinBudget } = require('../_shared/format');
 const { withValidationResponse } = require('../_shared/errors');
@@ -49,7 +50,7 @@ const schema = {
 
 **Filtro por nota não existe na API** — para filtrar por nota (rating), use include_list=true e filtre a lista retornada por rating client-side (ex: "mostre só os chats com nota < 3").
 
-${perResponsibleHint('chats')}
+${groupByHint('chats')}
 
 **Fluxo de enriquecimento de um chat avaliado:**
 1. Rode com include_list=true para obter a lista de chats avaliados do período (com rating, rating_time, cliente, responsável, ticket vinculado).
@@ -60,7 +61,8 @@ Exemplos de uso:
 - "Como estão as avaliações de chats desta semana?" → start_date/end_date da semana
 - "Compare satisfação de chats este mês vs mês passado" → start_date/end_date do mês atual, compare automático
 - "Quais chats tiveram nota 1 ou 2 esta semana?" → include_list=true + filtrar rating client-side
-- "Média de avaliação de cada atendente no mês" → uma chamada por responsável (responsible_ids com 1 ID cada)`,
+- "Média de avaliação de cada atendente no mês" → group_by="responsible" (uma chamada só)
+- "Clientes com pior CSAT de chats" → group_by="client"; "CSAT por canal (WhatsApp, widget...)" → group_by="origin"`,
   inputSchema: {
     type: 'object',
     properties: feedbackReportSchemaProperties(
@@ -69,6 +71,13 @@ Exemplos de uso:
     ),
     required: ['start_date', 'end_date']
   }
+};
+
+// group_by (spec 2026-12-16): campos da lista da API (ChatFeedbackListBlueprint). Canal usa o vocabulário de originLabel.
+const GROUP_BY = {
+  responsible: { title: 'Por atendente', column: 'Atendente', nullLabel: 'Sem atendente', key: c => ({ id: c.responsible_id, name: c.responsible_name }) },
+  client: { title: 'Por cliente', column: 'Cliente', nullLabel: 'Sem cliente', key: c => ({ id: c.client_id, name: c.client_name }) },
+  origin: { title: 'Por canal', column: 'Canal', nullLabel: 'Sem canal', showId: false, key: c => { const o = originLabel(c.origin, null); return { id: o, name: o }; } }
 };
 
 const METRICS = [
@@ -136,6 +145,7 @@ async function execute(args, ctx) {
     periodCriterion: (start, end) => `Recorte: chats finalizados entre ${start} e ${end} (dias inteiros no fuso da organização), não pela data da avaliação.`,
     unavailableHint: '*O TiFlux não conseguiu calcular a satisfação dos chats agora (falha temporária, não é zero). Não diga que as avaliações caíram. Tente de novo em alguns minutos ou com um período menor.*',
     metrics: METRICS,
+    groupBy: GROUP_BY,
     renderList,
     renderListCompact
   });

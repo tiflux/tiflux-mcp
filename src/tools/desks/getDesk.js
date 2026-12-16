@@ -10,6 +10,7 @@
 const { textResponse } = require('../_shared/response');
 const { errorResponse, withValidationResponse, toolErrorResponse } = require('../_shared/errors');
 const { resolveDeskName } = require('../_shared/deskResolver');
+const { appointmentTypeWithCloseRule } = require('../_shared/deskLabels');
 
 const schema = {
   name: 'get_desk',
@@ -84,7 +85,7 @@ function formatDesk(desk) {
 
   // Secao: Atendimento
   lines.push('### Atendimento');
-  if (val(desk.appointment_type)) lines.push(`- **Tipo de apontamento:** ${desk.appointment_type}`);
+  if (val(desk.appointment_type)) lines.push(`- **Tipo de apontamento:** ${appointmentTypeWithCloseRule(desk.appointment_type)}`);
   if (val(desk.attendance_type)) lines.push(`- **Tipo de atendimento:** ${desk.attendance_type}`);
   if (val(desk.only_attendants_can_open)) lines.push(`- **Somente atendentes podem abrir ticket:** Sim`);
   if (val(desk.user_without_access_create_ticket)) lines.push(`- **Atendentes sem acesso podem criar ticket:** Sim`);

@@ -3,17 +3,19 @@
  *
  * Endpoint: GET /desks
  * Suporta filtros opcionais: active (boolean), limit, offset.
- * Retorna tabela Markdown com id, name, display_name, active, appointment_type.
+ * Retorna tabela Markdown com id, name, display_name, active e a coluna Apontamento
+ * (appointment_type em pt-BR + `· exige p/ fechar` quando a mesa exige apontamento).
  * Busca por nome (parcial/fuzzy) e responsabilidade do get_desk (desk_name).
  */
 
 const { textResponse } = require('../_shared/response');
 const { errorResponse, withValidationResponse, toolErrorResponse } = require('../_shared/errors');
 const { paginationSchemaProperties } = require('../_shared/schemaProps');
+const { appointmentTypeLabel, appointmentRequiredToClose } = require('../_shared/deskLabels');
 
 const schema = {
   name: 'list_desks',
-  description: 'Listar mesas (desks) disponiveis no TiFlux para descoberta e exploracao. Use para saber quais mesas existem antes de criar/atualizar tickets ou para inspecionar configuracoes. Para localizar uma mesa por nome (parcial/fuzzy), use get_desk com desk_name.',
+  description: 'Listar mesas (desks) disponiveis no TiFlux para descoberta e exploracao. Use para saber quais mesas existem antes de criar/atualizar tickets ou para inspecionar configuracoes. A coluna Apontamento diz o tipo de apontamento da mesa; "exige p/ fechar" = todo ticket dela precisa de ao menos 1 apontamento para ser fechado (confira antes de fechar tickets em lote). Para localizar uma mesa por nome (parcial/fuzzy), use get_desk com desk_name.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -27,18 +29,25 @@ const schema = {
   }
 };
 
+/** Coluna Apontamento: rotulo pt-BR + `· exige p/ fechar` quando a mesa exige apontamento para fechar. */
+function appointmentColumn(type) {
+  if (!type) return '—';
+  const label = appointmentTypeLabel(type);
+  return appointmentRequiredToClose(type) ? `${label} · exige p/ fechar` : label;
+}
+
 function formatDesksList(desks) {
   if (!desks || desks.length === 0) {
     return 'Nenhuma mesa encontrada.\n\n*Verifique os filtros aplicados ou tente com `active: false` para ver mesas inativas.*';
   }
 
   let text = `**Mesas disponiveis (${desks.length})**\n\n`;
-  text += '| ID | Nome | Display Name | Ativa | Tipo de Atendimento |\n';
+  text += '| ID | Nome | Display Name | Ativa | Apontamento |\n';
   text += '|---|---|---|---|---|\n';
 
   desks.forEach(desk => {
     const active = desk.active ? 'Sim' : 'Nao';
-    const appointmentType = desk.appointment_type || '—';
+    const appointmentType = appointmentColumn(desk.appointment_type);
     const displayName = desk.display_name || desk.name || '—';
     text += `| ${desk.id} | ${desk.name || '—'} | ${displayName} | ${active} | ${appointmentType} |\n`;
   });
