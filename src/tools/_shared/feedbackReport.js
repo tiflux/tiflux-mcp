@@ -53,42 +53,13 @@ function isFutureStart(start, now = new Date()) {
 }
 
 /**
- * Notas do relatório: o critério do recorte (cfg.periodCriterion) e o aviso de
- * zero suspeito (cfg.silentZeroWarning). O 503 da API de chats (50302) só cobre
- * exceções; ela ainda devolve, às vezes, um resumo todo zerado com HTTP 200 (visto
- * ao vivo em 2026-12-15: 1 em 8 chamadas idênticas). Um período com 0 finalizados
- * enquanto o outro tem finalizados/avaliados quase sempre é essa falha, nos 2
- * sentidos (atual zerado = "caiu para zero"; comparação zerada = "+N (novo)").
- * Sem retry e sem chamada extra (Q8).
+ * Notas do relatório: o critério do recorte (cfg.periodCriterion). Falha de
+ * agregação da API de chats chega como 503 (periodErrorResponse), não como
+ * resumo zerado: zero com 200 é zero real (v2.96.1, BL-054: a API corrigiu a corrida que zerava o resumo).
  */
-function silentZeroNote(zeroLabel, otherLabel, otherFinished, otherEvaluated, conclusion) {
-  return `⚠️ ${zeroLabel} veio com 0 chats finalizados e ${otherLabel} tem ${otherFinished} finalizados e ` +
-    `${otherEvaluated} avaliações: provável falha silenciosa da API, não conclua que ${conclusion}. ` +
-    'Repasse este aviso ao usuário e sugira tentar de novo em alguns minutos ou com período menor.';
-}
-
-function silentZeroWarnings(cfg, { mainSummary, compareSummary, evaluated, prevEvaluated }) {
-  if (!cfg.silentZeroWarning || !cfg.finishedKey) return [];
-  const finished = Number(mainSummary[cfg.finishedKey]);
-  const prevFinished = Number(compareSummary[cfg.finishedKey]);
-  const hasData = (fin, ev) => fin > 0 || Number(ev) > 0;
-  const show = (n) => (Number.isFinite(n) ? n : 0);
-  const warnings = [];
-  if (finished === 0 && hasData(prevFinished, prevEvaluated)) {
-    warnings.push(silentZeroNote('Período atual', 'o período de comparação', show(prevFinished), prevEvaluated,
-      'as avaliações caíram para zero'));
-  }
-  if (prevFinished === 0 && hasData(finished, evaluated)) {
-    warnings.push(silentZeroNote('Período de comparação', 'o atual', show(finished), evaluated,
-      'as avaliações subiram de zero (não use o Δ "novo")'));
-  }
-  return warnings;
-}
-
-function reportNotes(cfg, { start_date, end_date, ...summaries }) {
+function reportNotes(cfg, { start_date, end_date }) {
   const notes = [];
   if (typeof cfg.periodCriterion === 'function') notes.push(cfg.periodCriterion(start_date, end_date));
-  notes.push(...silentZeroWarnings(cfg, summaries));
   return notes;
 }
 
@@ -295,7 +266,6 @@ function metricRow(metric, curr, prev) {
  *     exibida na 2ª linha do modo `compact` quando presente. Opcional — sem ela, a linha de métricas
  *     do `compact` simplesmente omite o dado de finalizados.
  *   @param {(start:string, end:string)=>string} [cfg.periodCriterion] - linha "Recorte: ..." exibida nos 2 modos
- *   @param {boolean} [cfg.silentZeroWarning] - avisa quando um dos 2 períodos vem com 0 finalizados e o outro tem finalizados/avaliações (zero silencioso da API)
  *   @param {string} [cfg.unavailableHint] - dica do erro 503 (relatório temporariamente indisponível; vale para os 2 períodos)
  *   @param {Array<{key:string,label:string}>} cfg.metrics - métricas do summary para a tabela (modo `rich`)
  *   @param {(list:Array, o:{effectiveLimit:number,effectiveOffset:number,evaluatedTotal:number,maxChars:number,title?:string,truncatedTitle?:function})=>string} cfg.renderList - render da tabela de itens (modo `rich`).
@@ -474,7 +444,7 @@ async function runFeedbackReport(args, ctx, cfg) {
       compareStart, compareEnd, mainData,
       mainSummary: mainSummaryView, compareSummary: compareSummaryView,
       evaluated, prevEvaluated, autoCompactNotice,
-      notes: reportNotes(cfg, { start_date, end_date, mainSummary, compareSummary, evaluated, prevEvaluated })
+      notes: reportNotes(cfg, { start_date, end_date })
     };
     return textResponse(v === 'compact' ? renderCompactReport(report, cfg) : renderRichReport(report, cfg));
 

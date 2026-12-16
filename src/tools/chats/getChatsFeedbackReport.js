@@ -43,9 +43,7 @@ const schema = {
 
 **Datas são dias inteiros no fuso da organização** (o mesmo do relatório web; hora é ignorada). **Recorte:** entram os chats FINALIZADOS entre start_date e end_date (dias inteiros no fuso da organização), não pela data da avaliação; a saída repete esse critério na linha "Recorte". start_date no futuro é recusado.
 
-**Falha temporária (Código 503):** quando o TiFlux não consegue calcular a satisfação dos chats, a resposta é um erro com Código 503, não um resumo zerado. Nesse caso NÃO diga que as avaliações caíram para zero: avise que foi uma falha temporária e sugira tentar de novo em alguns minutos ou com um período menor.
-
-**CSAT zerado suspeito (aviso ⚠️):** a API às vezes devolve um período todo zerado sem erro. Se um dos dois períodos vier com 0 chats finalizados e o outro tiver chats finalizados ou avaliados, a saída traz um aviso ⚠️ de provável falha silenciosa da API. Nesse caso NÃO diga que as avaliações caíram para zero (período atual zerado) nem que subiram de zero / são "novas" (período de comparação zerado): repasse o aviso e sugira tentar de novo em alguns minutos ou com um período menor. Sem o aviso ⚠️, zero é zero real.
+**Falha temporária (Código 503):** quando o TiFlux não consegue calcular a satisfação dos chats, a resposta é um erro com Código 503, não um resumo zerado. Nesse caso NÃO diga que as avaliações caíram para zero: avise que foi uma falha temporária e sugira tentar de novo em alguns minutos ou com um período menor. **Zero que vem sem erro é zero real:** não houve chats finalizados ou avaliados no período (vale para o período atual e para o de comparação).
 
 **Sem avaliações no período:** quando nenhum chat foi avaliado, a média e a taxa de resposta aparecem como "—" (não "0.0") — não houve avaliação, não houve nota zero.
 
@@ -136,7 +134,6 @@ async function execute(args, ctx) {
     evaluatedKey: 'chats_evaluated',
     finishedKey: 'chats_finished',
     periodCriterion: (start, end) => `Recorte: chats finalizados entre ${start} e ${end} (dias inteiros no fuso da organização), não pela data da avaliação.`,
-    silentZeroWarning: true,
     unavailableHint: '*O TiFlux não conseguiu calcular a satisfação dos chats agora (falha temporária, não é zero). Não diga que as avaliações caíram. Tente de novo em alguns minutos ou com um período menor.*',
     metrics: METRICS,
     renderList,
