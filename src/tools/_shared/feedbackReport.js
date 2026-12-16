@@ -117,8 +117,27 @@ function compactListLines(report, cfg, prefixLength) {
   return [cfg.renderListCompact(list, { effectiveLimit, effectiveOffset, moreLine, maxChars, title, truncatedTitle }).trimEnd()];
 }
 
+// Valor numerico de verdade: null (H27), '' ou texto nao numerico viram "—" (nunca 0).
+function isMetricValue(v) {
+  return v != null && String(v).trim() !== '' && Number.isFinite(Number(v));
+}
+
+// Linha "anterior → atual" do compact. A variacao so sai com os dois periodos avaliados (H27);
+// em taxa (%) o Δ absoluto e em pontos percentuais (p.p.) e o entre parenteses e relativo.
+function comparedMetric(label, curr, prev, unit = '') {
+  const hasPrev = isMetricValue(prev);
+  const hasCurr = isMetricValue(curr);
+  const prevStr = hasPrev ? prev + unit : '—';
+  const currStr = hasCurr ? curr + unit : '—';
+  const pair = `${label} ${prevStr} → ${currStr}`;
+  if (!hasPrev || !hasCurr) return pair;
+  const { delta, deltaPercent } = calcDelta(curr, prev);
+  const deltaStr = formatDeltaStr(delta, deltaPercent);
+  return `${pair}, Δ ${unit === '%' ? deltaStr.replace(' (', ' p.p. (') : deltaStr}`;
+}
+
 function renderCompactReport(report, cfg) {
-  const { args: { start_date, end_date, include_list }, compareStart, compareEnd, mainSummary, evaluated, prevEvaluated } = report;
+  const { args: { start_date, end_date, include_list }, compareStart, compareEnd, mainSummary, compareSummary, evaluated, prevEvaluated } = report;
   const { delta, deltaPercent } = calcDelta(evaluated, prevEvaluated);
   const ratingAvg = mainSummary.rating_average ?? '—';
   const deltaStr = formatDeltaStr(delta, deltaPercent);
@@ -134,6 +153,7 @@ function renderCompactReport(report, cfg) {
   const lines = [
     `Avaliações de ${cfg.entityLabel.toLowerCase()} (${start_date} a ${end_date}): média ${ratingAvg} | avaliados ${evaluated} vs ${prevEvaluated} → Δ ${deltaStr}`,
     metricsLine,
+    `Variação (comparação → atual): ${comparedMetric('média', mainSummary.rating_average, compareSummary.rating_average)} | ${comparedMetric('respondidos', mainSummary.answers_percentage, compareSummary.answers_percentage, '%')}`,
     ...report.notes
   ];
 
