@@ -42,7 +42,7 @@ const MEMBERS_BUDGET = 20000;
 
 const schema = {
   name: 'get_contract_group',
-  description: 'Buscar o detalhe de um grupo de contrato (modalidade Compartilhado) pelo ID: nome, cliente, tipo, situação (Ativo/Inativo/Expirado/Cancelado — derivada da expiração e do cadastro; o endpoint devolve 200 mesmo para grupo inativo ou expirado, que list_contracts esconde), expiração, duração, renovação automática, faturamento (automático com N dias antes do vencimento, ou em lote), lembretes de consumo (um alerta por linha: escopo contrato e/ou deslocamentos, percentuais e e-mails), último aditivo (número, versão, dia de vencimento, valor mensal, taxa, desconto em R$ ou %, descrição), avisos de vencimento e reajuste (e-mail, dias antes), deslocamentos ativos (valor e quantidade inclusa no período; valor "--" sem a permissão de valores), anexos (nome, tipo, tamanho e link temporário) e os contratos-membro do grupo (membro que não aceita apontamento vem marcado "(não permite apontar)"; a flag "Permitir apontar" é por contrato-membro, o grupo não tem uma própria). Para aditivos anteriores do grupo, use get_contract_history com contract_group_id. O ID precisa vir de uma linha "· grupo" de list_contracts — grupos e contratos têm IDs independentes, o mesmo número pode existir nos dois, e um ID de contrato comum não serve aqui (404). Campos monetários do aditivo (valor, desconto, taxa) vêm "--" sem a permissão "Visualizar valores dos tickets" — mesma regra de list_contracts e get_contract. Requer permissão "Visualizar contratos" + Licença Tickets.',
+  description: 'Buscar o detalhe de um grupo de contrato (modalidade Compartilhado) pelo ID: nome, cliente, tipo, situação (Ativo/Inativo/Expirado/Cancelado — derivada da expiração e do cadastro; o endpoint devolve 200 mesmo para grupo inativo ou expirado, que list_contracts esconde; sufixo "(faturado)" quando o grupo já foi faturado), expiração, duração, renovação automática, faturamento (automático com N dias antes do vencimento, ou em lote), lembretes de consumo (um alerta por linha: escopo contrato e/ou deslocamentos, percentuais e e-mails), último aditivo (número, versão, dia de vencimento, valor mensal, taxa, desconto em R$ ou %, descrição), avisos de vencimento e reajuste (e-mail, dias antes), deslocamentos ativos (valor e quantidade inclusa no período; valor "--" sem a permissão de valores), anexos (nome, tipo, tamanho e link temporário) e os contratos-membro do grupo (membro que não aceita apontamento vem marcado "(não permite apontar)"; a flag "Permitir apontar" é por contrato-membro, o grupo não tem uma própria). Para aditivos anteriores do grupo, use get_contract_history com contract_group_id. O ID precisa vir de uma linha "· grupo" de list_contracts — grupos e contratos têm IDs independentes, o mesmo número pode existir nos dois, e um ID de contrato comum não serve aqui (404). Campos monetários do aditivo (valor, desconto, taxa) vêm "--" sem a permissão "Visualizar valores dos tickets" — mesma regra de list_contracts e get_contract. Requer permissão "Visualizar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -131,7 +131,7 @@ function formatContractGroup(group, verbosity) {
     '',
     `**Cliente:** ${clientLine}`,
     `**Tipo:** ${typeLine}`,
-    `**Situação:** ${situacao}`,
+    `**Situação:** ${situacao}${group.billed === true ? ' (faturado)' : ''}`,
     `**Expiração:** ${group.expiration_date || '—'}`,
     `**Duração:** ${duracaoLine}`,
     `**Renovação automática:** ${group.automatic_renewal ? 'Sim' : 'Não'}`,

@@ -982,9 +982,9 @@ class TiFluxAPI {
    * @param {number|string} id - ID do contrato
    * @param {object} [page] - { offset (pagina 1-based), limit (max 200) }
    */
-  async getContractHistories(id, page = {}) {
+  async getContractHistories(id, page = {}, requestOptions = {}) {
     const params = this._pageParams(page);
-    return this._attachTotalItems(await this.makeRequest(`/contracts/${id}/histories?${params.toString()}`));
+    return this._attachTotalItems(await this.makeRequest(`/contracts/${id}/histories?${params.toString()}`, 'GET', null, {}, requestOptions));
   }
 
   /**

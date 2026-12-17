@@ -10,7 +10,12 @@
  * `models/contract.rb`, `models/contract_rider.rb`) e no portal
  * (`rails_backend`, labels do pt-BR.yml) — a Swagger erra ou omite 5 pontos,
  * ver README/spec:
- *   1. "Plantões" deveria ser "Deslocamentos" (`used_shifts`).
+ *   1. "Plantões" deveria ser "Deslocamentos" (`used_shifts`); e a Swagger nao
+ *      documenta `included_shifts` (soma do incluso por periodo) nem `shifts[]`
+ *      (`{ id, name, included, used, active }`, um por deslocamento: ativos e
+ *      inativos com uso no ciclo), que a API devolve desde 2026-12-16 nas
+ *      modalidades Horas, Horas cumulativas e Por atendimento. `used_shifts`
+ *      conta os apontamentos de TODOS os aditivos do contrato no ciclo.
  *   2. `previous_billing_date` e o INICIO do ciclo, nao o fechamento anterior.
  *   3. A lista de casos com `cycles: []` esta incompleta (ver cyclesEmptyMessage).
  *   4. O mascaramento de contracted/used/balance/percent_used so vale para Credito.
@@ -28,7 +33,8 @@
 
 const { textResponse } = require('../_shared/response');
 const { toolErrorResponse, withValidationResponse, apiFailureResponse, extractApiErrorCode, formatApiErrorDetail } = require('../_shared/errors');
-const { footer, currencyBRL } = require('../_shared/format');
+const { footer, currencyBRL, truncate } = require('../_shared/format');
+const { oneLine } = require('../_shared/markdown');
 const { ValidationError, ISO_DATE_PATTERN, isRealDate } = require('../_shared/validators');
 const { modalityLabel, closingPeriodLabel } = require('../_shared/contractModality');
 const {
@@ -38,7 +44,7 @@ const {
 
 const schema = {
   name: 'get_contract_usage',
-  description: 'Buscar o consumo e o saldo por ciclo de apuração de um contrato individual (não de grupo) pelo ID: até 3 ciclos de faturamento (do mais recente para o mais antigo, iniciados até a `base_date`), com contratado, usado, saldo, % usado e excedente na unidade da modalidade (horas em Horas/Horas cumulativas, R$ em Crédito, quantidade de atendimentos em Por atendimento). Contratos Livre, SaaS/Produto e Compartilhado (grupo) não têm ciclo de apuração — a tool explica isso ao invés de devolver uma lista vazia sem contexto. Não serve para consumo de GRUPO de contrato (não existe esse endpoint na API v2 — use get_contract_group para o detalhe do grupo) nem para intervalo livre de datas (só a `base_date`, um ponto no tempo). Para o histórico do ano (ou de um período maior que 3 ciclos), chame primeiro com `base_date` no último dia do período e depois de novo com `base_date` um dia antes do início do ciclo mais antigo devolvido (ciclo mais antigo começa em 2026-03-01 → `base_date` 2026-02-28; na própria data de início o ciclo volta repetido), e repita até cobrir o período (cada chamada traz até 3 ciclos). Para o cadastro do contrato (franquia contratada, valor da hora excedente etc.), use get_contract. Valores em Crédito vêm mascarados ("--") sem a permissão "Visualizar valores dos tickets". Requer permissão "Visualizar contratos" (atendente) ou "Visualizar contrato" (usuário-cliente) + Licença Tickets.',
+  description: 'Buscar o consumo e o saldo por ciclo de apuração de um contrato individual (não de grupo) pelo ID: até 3 ciclos de faturamento (do mais recente para o mais antigo, iniciados até a `base_date`), com contratado, usado, saldo, % usado e excedente na unidade da modalidade (horas em Horas/Horas cumulativas, R$ em Crédito, quantidade de atendimentos em Por atendimento). Em Horas, Horas cumulativas e Por atendimento, cada ciclo traz também os deslocamentos: "Deslocamentos: <usados> de <inclusos> inclusos" e um item por deslocamento ("Centro: 2 de 4", com "(inativo)" e "(excedeu N)" quando for o caso; no modo compacto, " · deslocamentos <usados> de <inclusos>" no fim da linha do ciclo). Usados = apontamentos de todos os aditivos do contrato dentro do ciclo; inclusos = quantidade inclusa por período de cada deslocamento; deslocamento inativo só aparece quando teve uso no ciclo. Contrato com início agendado ainda não tem ciclo. Contratos Livre, SaaS/Produto e Compartilhado (grupo) não têm ciclo de apuração — a tool explica isso ao invés de devolver uma lista vazia sem contexto. Não serve para consumo de GRUPO de contrato (não existe esse endpoint na API v2 — use get_contract_group para o detalhe do grupo) nem para intervalo livre de datas (só a `base_date`, um ponto no tempo). Para o histórico do ano (ou de um período maior que 3 ciclos), chame primeiro com `base_date` no último dia do período e depois de novo com `base_date` um dia antes do início do ciclo mais antigo devolvido (ciclo mais antigo começa em 2026-03-01 → `base_date` 2026-02-28; na própria data de início o ciclo volta repetido), e repita até cobrir o período (cada chamada traz até 3 ciclos). Para o cadastro do contrato (franquia contratada, valor da hora excedente etc.), use get_contract. Valores em Crédito vêm mascarados ("--") sem a permissão "Visualizar valores dos tickets". Requer permissão "Visualizar contratos" (atendente) ou "Visualizar contrato" (usuário-cliente) + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -130,6 +136,58 @@ function surplusPartialNote(cycle) {
   return ['', '_O excedente só considera tickets revisados; o valor final sai no fechamento._'];
 }
 
+const SHIFTS_PER_CYCLE_BUDGET = 20;
+
+function hasValue(v) {
+  return v !== null && v !== undefined;
+}
+
+const SHIFT_NAME_MAX = 80;
+
+/** Número finito da API ou `null` (null/texto/ausente não vira 0 calado). */
+function finiteOrNull(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Quantidade para exibição: número da API ou "—" quando ausente/inválido. */
+function quantityText(v) {
+  const n = finiteOrNull(v);
+  return n === null ? '—' : String(n);
+}
+
+/**
+ * Um item de `shifts[]`: "  - Centro: 2 de 4", sufixos " (inativo)" e " (excedeu N)".
+ * Nome cadastrado pelo cliente vai numa linha só e truncado (não muda a estrutura do Markdown).
+ */
+function shiftItemLine(shift) {
+  const used = finiteOrNull(shift.used);
+  const included = finiteOrNull(shift.included);
+  const inactive = shift.active === false ? ' (inativo)' : '';
+  const exceeded = used !== null && included !== null && used > included ? ` (excedeu ${used - included})` : '';
+  const name = shift.name ? truncate(oneLine(shift.name), SHIFT_NAME_MAX) : '';
+  const label = name || '#' + shift.id;
+  return `  - ${label}: ${quantityText(used)} de ${quantityText(included)}${inactive}${exceeded}`;
+}
+
+/**
+ * Deslocamentos do ciclo (rich). Com `included_shifts`: total usados x
+ * inclusos + um item por deslocamento (teto SHIFTS_PER_CYCLE_BUDGET). Payload
+ * antigo (so `used_shifts`): "Deslocamentos usados: N". Sem nenhum: nada.
+ */
+function shiftLines(cycle) {
+  if (hasValue(cycle.included_shifts)) {
+    const shifts = Array.isArray(cycle.shifts) ? cycle.shifts : [];
+    const shown = shifts.slice(0, SHIFTS_PER_CYCLE_BUDGET).map(shiftItemLine);
+    const rest = shifts.length - shown.length;
+    const restLine = rest > 0 ? [`  - … +${rest} deslocamentos`] : [];
+    return [`- Deslocamentos: ${quantityText(cycle.used_shifts)} de ${quantityText(cycle.included_shifts)} inclusos`, ...shown, ...restLine];
+  }
+  if (hasValue(cycle.used_shifts)) return [`- Deslocamentos usados: ${cycle.used_shifts}`];
+  return [];
+}
+
 function formatCycleRich(cycle, modality) {
   const statusLabel = cycle.closed ? 'fechado' : 'aberto';
   // `closing_period` ausente: omite o "· período" do cabecalho em vez de "· —".
@@ -138,9 +196,6 @@ function formatCycleRich(cycle, modality) {
   const cancelSuffix = cycle.cancelled ? ' (cancelado)' : '';
   const cumulativeNote = modality === 'cumulative_hours'
     ? ['_Contratado inclui o crédito acumulado de ciclos anteriores._']
-    : [];
-  const usedShiftsLine = cycle.used_shifts !== null && cycle.used_shifts !== undefined
-    ? [`- Deslocamentos usados: ${cycle.used_shifts}`]
     : [];
 
   const lines = [
@@ -151,7 +206,7 @@ function formatCycleRich(cycle, modality) {
     `- Saldo: ${formatQuantity(cycle.balance, modality)}`,
     `- % usado: ${formatPercent(cycle.percent_used)}`,
     `- Excedente: ${currencyBRL(cycle.surplus)}`,
-    ...usedShiftsLine,
+    ...shiftLines(cycle),
     ...attendanceLines(cycle, modality),
     ...surplusPartialNote(cycle)
   ];
@@ -165,7 +220,8 @@ function formatCycleCompact(cycle, modality) {
   const percent = formatPercent(cycle.percent_used);
   const balance = formatQuantity(cycle.balance, modality);
   const surplus = currencyBRL(cycle.surplus);
-  return `${cycle.previous_billing_date}→${cycle.billing_date} (${statusLabel}): usado ${used} de ${contracted} (${percent}) · saldo ${balance} · excedente ${surplus}`;
+  const shifts = hasValue(cycle.included_shifts) ? ` · deslocamentos ${quantityText(cycle.used_shifts)} de ${quantityText(cycle.included_shifts)}` : '';
+  return `${cycle.previous_billing_date}→${cycle.billing_date} (${statusLabel}): usado ${used} de ${contracted} (${percent}) · saldo ${balance} · excedente ${surplus}${shifts}`;
 }
 
 /**
@@ -179,8 +235,8 @@ function emptyCyclesMessage(modality, baseDateLabel) {
     return `*Contratos ${modalityLabel(modality)} não têm ciclo de apuração de consumo.*`;
   }
   return (
-    `*Nenhum ciclo de apuração até ${baseDateLabel}. Acontece quando o contrato está expirado, pendente de ` +
-    'reajuste ou cancelado, quando não tem aditivo, ou quando a data-base passa da vigência. Confira a situação ' +
+    `*Nenhum ciclo de apuração até ${baseDateLabel}. Acontece quando o contrato tem início agendado (ainda não ` +
+    'começou), está expirado, pendente de reajuste ou cancelado, quando não tem aditivo, ou quando a data-base passa da vigência. Confira a situação ' +
     'com `get_contract` ou tente uma `base_date` anterior.*'
   );
 }

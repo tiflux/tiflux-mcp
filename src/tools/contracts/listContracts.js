@@ -3,7 +3,9 @@
  *
  * Endpoint: GET /contracts (via api.listContracts).
  * Filtros opcionais (todos CSV): client_ids, contract_type_ids, status
- * (actives|readjust|expired) + paginacao offset/limit.
+ * (actives|scheduled|readjust|expired; sem status a API usa
+ * `actives,scheduled`) + paginacao offset/limit. `actives` = em vigor (NAO
+ * inclui contrato que ainda nao comecou); `scheduled` = inicio agendado.
  *
  * Edicao de contrato fica em update_contract (PUT /contracts/{id}, escopo
  * restrito). Detalhe de contrato individual: get_contract. include_details
@@ -27,8 +29,8 @@
  * `status` informado (escopo `.actives` da API, nos dois lados da uniao).
  *
  * Saida default (9 colunas): ID, Nome, Cliente, Tipo, Modalidade, Situacao
- * (Ativo/Pendente de reajuste/Expirado/Cancelado; sufixo "(cancelamento
- * agendado)" quando o contrato ainda esta ativo mas ja tem cancelamento
+ * (Ativo/Início agendado/Pendente de reajuste/Expirado/Cancelado; sufixo
+ * "(cancelamento agendado)" quando o contrato ainda nao venceu mas ja tem cancelamento
  * marcado — ver statusCell/B1), Expiracao, Reajuste, Valor total. Com
  * include_details:true, um bloco extra por contrato exibe os IDs e os campos
  * monetarios detalhados; include_details e rendering-only e nunca repassado
@@ -65,13 +67,14 @@ const OFFSET_HINT = 'Informe offset como o número da página: inteiro a partir 
 
 const STATUS_LABELS = {
   actives: 'Ativo',
+  scheduled: 'Início agendado',
   readjust: 'Pendente de reajuste',
   expired: 'Expirado'
 };
 
 const schema = {
   name: 'list_contracts',
-  description: 'Listar contratos da organizacao (para editar um contrato, use update_contract). Retorna tabela com 9 colunas: ID, Nome, Cliente, Tipo, Modalidade, Situacao (Ativo/Pendente de reajuste/Expirado/Cancelado, com sufixo "(cancelamento agendado)" quando o contrato ainda esta ativo mas ja tem cancelamento marcado), Expiracao, Reajuste e Valor total. Filtros opcionais por cliente (client_ids CSV), tipo de contrato (contract_type_ids CSV) e situacao (status CSV: actives, readjust, expired — por padrao a API lista apenas actives). Registros inativos (active:false) nunca aparecem, seja qual for o status pedido. Linhas de grupo de contrato (modalidade Compartilhado) mostram a coluna ID como "<id> · grupo" — grupos e contratos tem IDs independentes, o mesmo numero pode aparecer duas vezes; os contratos-membro de um grupo nao aparecem como linha propria, use get_contract_group para ver o detalhe e os membros. Quando a API devolve um grupo duplicado (bug conhecido, numeros de aditivo colidentes), a tool remove a duplicata dentro da pagina e avisa na resposta. Para o detalhe de um contrato individual, use get_contract (um ID de contrato que seja membro de um grupo responde 404 la — use get_contract_group nesse caso). Para descobrir os IDs de contract_type_ids, use list_contract_types (jeito recomendado); com include_details:true esta tool tambem exibe bloco extra por contrato com IDs de cliente e tipo, campos monetarios detalhados e se o contrato permite apontar ("apontamento: Sim/Não"; em grupo, "por membro", ver get_contract_group), sem round-trip extra. Os valores monetarios so sao exibidos para usuarios com a permissao "Visualizar valores dos tickets". limit/offset sao validados estritamente (inteiros; limit fora de 1..200 e corrigido, nao-inteiro vira erro); pagina alem do fim (sem resultados mas com paginas anteriores) avisa qual e a ultima pagina.',
+  description: 'Listar contratos da organizacao (para editar um contrato, use update_contract). Retorna tabela com 9 colunas: ID, Nome, Cliente, Tipo, Modalidade, Situacao (Ativo/Início agendado/Pendente de reajuste/Expirado/Cancelado, com sufixo "(cancelamento agendado)" quando o contrato ainda nao venceu mas ja tem cancelamento marcado), Expiracao, Reajuste e Valor total. Filtros opcionais por cliente (client_ids CSV), tipo de contrato (contract_type_ids CSV) e situacao (status CSV com 4 valores: actives = em vigor, NAO inclui contrato que ainda nao comecou; scheduled = início agendado, ainda vai comecar; readjust = pendente de reajuste; expired = expirado/cancelado). Sem status, a API lista actives,scheduled (em vigor + início agendado). Exemplo: "contratos que ainda vao comecar" → status:"scheduled"; "contratos em vigor" → status:"actives". Registros inativos (active:false) nunca aparecem, seja qual for o status pedido. Linhas de grupo de contrato (modalidade Compartilhado) mostram a coluna ID como "<id> · grupo" — grupos e contratos tem IDs independentes, o mesmo numero pode aparecer duas vezes; os contratos-membro de um grupo nao aparecem como linha propria, use get_contract_group para ver o detalhe e os membros. Quando a API devolve um grupo duplicado (bug conhecido, numeros de aditivo colidentes), a tool remove a duplicata dentro da pagina e avisa na resposta. Para o detalhe de um contrato individual, use get_contract (um ID de contrato que seja membro de um grupo responde 404 la — use get_contract_group nesse caso). Para descobrir os IDs de contract_type_ids, use list_contract_types (jeito recomendado); com include_details:true esta tool tambem exibe bloco extra por contrato com IDs de cliente e tipo, campos monetarios detalhados e se o contrato permite apontar ("apontamento: Sim/Não"; em grupo, "por membro", ver get_contract_group), sem round-trip extra. Os valores monetarios so sao exibidos para usuarios com a permissao "Visualizar valores dos tickets". limit/offset sao validados estritamente (inteiros; limit fora de 1..200 e corrigido, nao-inteiro vira erro); pagina alem do fim (sem resultados mas com paginas anteriores) avisa qual e a ultima pagina.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -89,7 +92,7 @@ const schema = {
       },
       status: {
         type: 'string',
-        description: 'Filtrar por situacao: valores actives, readjust, expired separados por virgula (ex: "actives,expired"). Por padrao a API lista apenas contratos ativos (actives). Opcional.'
+        description: 'Filtrar por situacao: valores actives (em vigor; NAO inclui quem ainda nao comecou), scheduled (início agendado, ainda vai comecar), readjust (pendente de reajuste), expired (expirado/cancelado), separados por virgula (ex: "actives,expired"). Sem status, a API lista actives,scheduled. "Contratos que ainda vao comecar" → "scheduled". Opcional.'
       },
       ...paginationSchemaProperties()
     },
@@ -107,7 +110,7 @@ function idCell(c) {
 
 /**
  * Situacao da linha (B1): `expired`+`cancelled` vira "Cancelado" (nao mais
- * "Inativo (cancelado)" — bate com get_contract). `actives`/`readjust` com
+ * "Inativo (cancelado)" — bate com get_contract). `actives`/`scheduled`/`readjust` com
  * `cancelled:true` e cancelamento AGENDADO (o contrato ainda esta ativo) —
  * sufixo muda de "(cancelado)" para "(cancelamento agendado)". Status
  * desconhecido com `cancelled:true` mantem o sufixo generico "(cancelado)".
@@ -116,7 +119,7 @@ function statusCell(c) {
   const label = STATUS_LABELS[c.status] || c.status || '—';
   if (!c.cancelled) return label;
   if (c.status === 'expired') return 'Cancelado';
-  if (c.status === 'actives' || c.status === 'readjust') return `${label} (cancelamento agendado)`;
+  if (c.status === 'actives' || c.status === 'scheduled' || c.status === 'readjust') return `${label} (cancelamento agendado)`;
   return `${label} (cancelado)`;
 }
 
@@ -198,7 +201,7 @@ function formatContractsList(contracts, offset, limit, verbosity, include_detail
     }
     return (
       'Nenhum contrato encontrado.\n\n' +
-      '*Por padrao, apenas contratos ativos sao listados. Use `status:"actives,readjust,expired"` para incluir todos, ' +
+      '*Por padrao, a API lista os contratos ativos e com início agendado (`actives,scheduled`). Use `status:"actives,scheduled,readjust,expired"` para incluir todos, ' +
       'ou verifique os filtros aplicados e suas permissoes.*'
     );
   }
@@ -291,7 +294,7 @@ async function execute(args, { api, verbosity }) {
         return contractApiErrorResponse(
           'Erro ao listar contratos',
           response,
-          '*Corrija o(s) filtro(s) indicados em `detail` (ex.: `client_ids` deve ser lista de inteiros separados por vírgula; `status` aceita actives, readjust, expired).*'
+          '*Corrija o(s) filtro(s) indicados em `detail` (ex.: `client_ids` deve ser lista de inteiros separados por vírgula; `status` aceita actives, scheduled, readjust, expired).*'
         );
       }
 
