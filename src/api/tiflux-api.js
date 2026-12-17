@@ -689,8 +689,8 @@ class TiFluxAPI {
    *
    * @param {number|string} id - ID do grupo de contrato
    */
-  async getContractGroup(id) {
-    return await this.makeRequest(`/contract-groups/${id}`);
+  async getContractGroup(id, requestOptions = {}) {
+    return await this.makeRequest(`/contract-groups/${id}`, 'GET', null, {}, requestOptions);
   }
 
   /**
@@ -866,34 +866,57 @@ class TiFluxAPI {
     return await this.makeRequest(`/contracts/readjustments`, 'POST', jsonData, headers, NO_RETRY);
   }
 
-  /** GET /contracts/{contract_id}/riders — aditivos (array, sem paginacao). */
-  async listContractRiders(contractId) {
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders`);
+  // Aditivos, arquivos, avisos e deslocamentos: o ultimo parametro `ownerType`
+  // ('contracts' padrao | 'contract-groups') escolhe a rota do dono (spec
+  // 2026-12-17-contratos-compartilhado-escrita-grupo-e-subcontratos). So transporte.
+
+  /** GET /contracts/{contract_id}/riders | /contract-groups/{contract_group_id}/riders — aditivos (array, sem paginacao). */
+  async listContractRiders(contractId, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
+    if (ownerType === 'contract-groups') return await this.makeRequest(`/contract-groups/${id}/riders`);
+    return await this.makeRequest(`/contracts/${id}/riders`);
   }
 
-  /** GET /contracts/{contract_id}/riders/{id}. */
-  async getContractRider(contractId, riderId, requestOptions = {}) {
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders/${encodeURIComponent(riderId)}`, 'GET', null, {}, requestOptions);
+  /** GET /contracts/{contract_id}/riders/{id} | /contract-groups/{contract_group_id}/riders/{id}. */
+  async getContractRider(contractId, riderId, requestOptions = {}, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
+    const rid = encodeURIComponent(riderId);
+    if (ownerType === 'contract-groups') {
+      return await this.makeRequest(`/contract-groups/${id}/riders/${rid}`, 'GET', null, {}, requestOptions);
+    }
+    return await this.makeRequest(`/contracts/${id}/riders/${rid}`, 'GET', null, {}, requestOptions);
   }
 
-  /** GET /contracts/{contract_id}/riders/{id}/pdf — binario: `data` volta como Buffer em 2xx. */
-  async getContractRiderPdf(contractId, riderId) {
-    return await this.makeRequest(
-      `/contracts/${encodeURIComponent(contractId)}/riders/${encodeURIComponent(riderId)}/pdf`,
-      'GET', null, { accept: 'application/pdf, application/json' }, { responseType: 'buffer' }
-    );
+  /** GET .../riders/{id}/pdf (contrato ou grupo) — binario: `data` volta como Buffer em 2xx. */
+  async getContractRiderPdf(contractId, riderId, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
+    const rid = encodeURIComponent(riderId);
+    const headers = { accept: 'application/pdf, application/json' };
+    if (ownerType === 'contract-groups') {
+      return await this.makeRequest(`/contract-groups/${id}/riders/${rid}/pdf`, 'GET', null, headers, { responseType: 'buffer' });
+    }
+    return await this.makeRequest(`/contracts/${id}/riders/${rid}/pdf`, 'GET', null, headers, { responseType: 'buffer' });
   }
 
-  /** POST /contracts/{contract_id}/riders — novo aditivo. */
-  async createContractRider(contractId, body) {
+  /** POST .../riders (contrato ou grupo) — novo aditivo. */
+  async createContractRider(contractId, body, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
     const [jsonData, headers] = this._jsonWrite(body);
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders`, 'POST', jsonData, headers, NO_RETRY);
+    if (ownerType === 'contract-groups') {
+      return await this.makeRequest(`/contract-groups/${id}/riders`, 'POST', jsonData, headers, NO_RETRY);
+    }
+    return await this.makeRequest(`/contracts/${id}/riders`, 'POST', jsonData, headers, NO_RETRY);
   }
 
-  /** PUT /contracts/{contract_id}/riders/{id} — edita o ultimo aditivo. */
-  async updateContractRider(contractId, riderId, body) {
+  /** PUT .../riders/{id} (contrato ou grupo) — edita o ultimo aditivo. */
+  async updateContractRider(contractId, riderId, body, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
+    const rid = encodeURIComponent(riderId);
     const [jsonData, headers] = this._jsonWrite(body);
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders/${encodeURIComponent(riderId)}`, 'PUT', jsonData, headers, NO_RETRY);
+    if (ownerType === 'contract-groups') {
+      return await this.makeRequest(`/contract-groups/${id}/riders/${rid}`, 'PUT', jsonData, headers, NO_RETRY);
+    }
+    return await this.makeRequest(`/contracts/${id}/riders/${rid}`, 'PUT', jsonData, headers, NO_RETRY);
   }
 
   /** DELETE /contracts/{contract_id}/riders/{id} — exclui o aditivo (a API so aceita o ultimo). */
@@ -901,53 +924,158 @@ class TiFluxAPI {
     return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/riders/${encodeURIComponent(riderId)}`, 'DELETE', null, {}, NO_RETRY);
   }
 
-  /** GET /contracts/{contract_id}/files — arquivos (array, sem paginacao). */
-  async listContractFiles(contractId) {
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/files`);
+  /** GET .../files (contrato ou grupo) — arquivos (array, sem paginacao). */
+  async listContractFiles(contractId, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
+    if (ownerType === 'contract-groups') return await this.makeRequest(`/contract-groups/${id}/files`);
+    return await this.makeRequest(`/contracts/${id}/files`);
   }
 
-  /** GET /contracts/{contract_id}/files/{id}. */
-  async getContractFile(contractId, fileId) {
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/files/${encodeURIComponent(fileId)}`);
+  /** GET .../files/{id} (contrato ou grupo). */
+  async getContractFile(contractId, fileId, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
+    const fid = encodeURIComponent(fileId);
+    if (ownerType === 'contract-groups') return await this.makeRequest(`/contract-groups/${id}/files/${fid}`);
+    return await this.makeRequest(`/contracts/${id}/files/${fid}`);
   }
 
-  /** DELETE /contracts/{contract_id}/files/{id}. */
-  async deleteContractFile(contractId, fileId) {
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/files/${encodeURIComponent(fileId)}`, 'DELETE', null, {}, NO_RETRY);
+  /** DELETE .../files/{id} (contrato ou grupo). */
+  async deleteContractFile(contractId, fileId, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
+    const fid = encodeURIComponent(fileId);
+    if (ownerType === 'contract-groups') {
+      return await this.makeRequest(`/contract-groups/${id}/files/${fid}`, 'DELETE', null, {}, NO_RETRY);
+    }
+    return await this.makeRequest(`/contracts/${id}/files/${fid}`, 'DELETE', null, {}, NO_RETRY);
   }
 
-  /** POST /contracts/{contract_id}/notifications. */
-  async createContractNotification(contractId, body) {
+  /** POST .../notifications (contrato ou grupo). */
+  async createContractNotification(contractId, body, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
     const [jsonData, headers] = this._jsonWrite(body);
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/notifications`, 'POST', jsonData, headers, NO_RETRY);
+    if (ownerType === 'contract-groups') {
+      return await this.makeRequest(`/contract-groups/${id}/notifications`, 'POST', jsonData, headers, NO_RETRY);
+    }
+    return await this.makeRequest(`/contracts/${id}/notifications`, 'POST', jsonData, headers, NO_RETRY);
   }
 
-  /** PUT /contracts/{contract_id}/notifications/{id}. */
-  async updateContractNotification(contractId, notificationId, body) {
+  /** PUT .../notifications/{id} (contrato ou grupo). */
+  async updateContractNotification(contractId, notificationId, body, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
+    const nid = encodeURIComponent(notificationId);
     const [jsonData, headers] = this._jsonWrite(body);
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/notifications/${encodeURIComponent(notificationId)}`, 'PUT', jsonData, headers, NO_RETRY);
+    if (ownerType === 'contract-groups') {
+      return await this.makeRequest(`/contract-groups/${id}/notifications/${nid}`, 'PUT', jsonData, headers, NO_RETRY);
+    }
+    return await this.makeRequest(`/contracts/${id}/notifications/${nid}`, 'PUT', jsonData, headers, NO_RETRY);
   }
 
-  /** DELETE /contracts/{contract_id}/notifications/{id}. */
-  async deleteContractNotification(contractId, notificationId) {
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/notifications/${encodeURIComponent(notificationId)}`, 'DELETE', null, {}, NO_RETRY);
+  /** DELETE .../notifications/{id} (contrato ou grupo). */
+  async deleteContractNotification(contractId, notificationId, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
+    const nid = encodeURIComponent(notificationId);
+    if (ownerType === 'contract-groups') {
+      return await this.makeRequest(`/contract-groups/${id}/notifications/${nid}`, 'DELETE', null, {}, NO_RETRY);
+    }
+    return await this.makeRequest(`/contracts/${id}/notifications/${nid}`, 'DELETE', null, {}, NO_RETRY);
   }
 
-  /** POST /contracts/{contract_id}/shifts. */
-  async createContractShift(contractId, body) {
+  /** POST .../shifts (contrato ou grupo). */
+  async createContractShift(contractId, body, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
     const [jsonData, headers] = this._jsonWrite(body);
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/shifts`, 'POST', jsonData, headers, NO_RETRY);
+    if (ownerType === 'contract-groups') {
+      return await this.makeRequest(`/contract-groups/${id}/shifts`, 'POST', jsonData, headers, NO_RETRY);
+    }
+    return await this.makeRequest(`/contracts/${id}/shifts`, 'POST', jsonData, headers, NO_RETRY);
   }
 
-  /** PUT /contracts/{contract_id}/shifts/{id}. */
-  async updateContractShift(contractId, shiftId, body) {
+  /** PUT .../shifts/{id} (contrato ou grupo). */
+  async updateContractShift(contractId, shiftId, body, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
+    const sid = encodeURIComponent(shiftId);
     const [jsonData, headers] = this._jsonWrite(body);
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/shifts/${encodeURIComponent(shiftId)}`, 'PUT', jsonData, headers, NO_RETRY);
+    if (ownerType === 'contract-groups') {
+      return await this.makeRequest(`/contract-groups/${id}/shifts/${sid}`, 'PUT', jsonData, headers, NO_RETRY);
+    }
+    return await this.makeRequest(`/contracts/${id}/shifts/${sid}`, 'PUT', jsonData, headers, NO_RETRY);
   }
 
-  /** DELETE /contracts/{contract_id}/shifts/{id}. */
-  async deleteContractShift(contractId, shiftId) {
-    return await this.makeRequest(`/contracts/${encodeURIComponent(contractId)}/shifts/${encodeURIComponent(shiftId)}`, 'DELETE', null, {}, NO_RETRY);
+  /** DELETE .../shifts/{id} (contrato ou grupo). */
+  async deleteContractShift(contractId, shiftId, ownerType = 'contracts') {
+    const id = encodeURIComponent(contractId);
+    const sid = encodeURIComponent(shiftId);
+    if (ownerType === 'contract-groups') {
+      return await this.makeRequest(`/contract-groups/${id}/shifts/${sid}`, 'DELETE', null, {}, NO_RETRY);
+    }
+    return await this.makeRequest(`/contracts/${id}/shifts/${sid}`, 'DELETE', null, {}, NO_RETRY);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Grupo de contrato (Compartilhado) — escrita (spec 2026-12-17-contratos-compartilhado-
+  // escrita-grupo-e-subcontratos). So transporte, sem retry (NO_RETRY), paths literais.
+  // ---------------------------------------------------------------------------
+
+  /** POST /contract-groups — cria grupo com aditivo 1.0 e subcontratos. */
+  async createContractGroup(body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contract-groups`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** PUT /contract-groups/{id} — edicao pontual do grupo. */
+  async updateContractGroup(groupId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contract-groups/${encodeURIComponent(groupId)}`, 'PUT', jsonData, headers, NO_RETRY);
+  }
+
+  /** PUT /contract-groups/{id}/full — edicao completa (subcontrato ativo fora de `contracts` e apagado). */
+  async updateContractGroupFull(groupId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contract-groups/${encodeURIComponent(groupId)}/full`, 'PUT', jsonData, headers, NO_RETRY);
+  }
+
+  /** POST /contract-groups/{id}/cancel — body { cancel_date }. */
+  async cancelContractGroup(groupId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contract-groups/${encodeURIComponent(groupId)}/cancel`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** DELETE /contract-groups/{id} — exclui o grupo (204). */
+  async deleteContractGroup(groupId) {
+    return await this.makeRequest(`/contract-groups/${encodeURIComponent(groupId)}`, 'DELETE', null, {}, NO_RETRY);
+  }
+
+  /** POST /contract-groups/{id}/billing-preview — previa sem escrita. */
+  async previewContractGroupBilling(groupId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contract-groups/${encodeURIComponent(groupId)}/billing-preview`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** POST /contract-groups/readjustments — reajuste em lote de grupos. */
+  async readjustContractGroups(body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contract-groups/readjustments`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** POST /contract-groups/{contract_group_id}/contracts — inclui subcontrato no aditivo atual. */
+  async createContractGroupSubcontract(groupId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(`/contract-groups/${encodeURIComponent(groupId)}/contracts`, 'POST', jsonData, headers, NO_RETRY);
+  }
+
+  /** PUT /contract-groups/{contract_group_id}/contracts/{id} — so `allow_appointment`. */
+  async updateContractGroupSubcontract(groupId, subcontractId, body) {
+    const [jsonData, headers] = this._jsonWrite(body);
+    return await this.makeRequest(
+      `/contract-groups/${encodeURIComponent(groupId)}/contracts/${encodeURIComponent(subcontractId)}`, 'PUT', jsonData, headers, NO_RETRY
+    );
+  }
+
+  /** DELETE /contract-groups/{contract_group_id}/contracts/{id} — cancela o subcontrato com a data de hoje (204). */
+  async deleteContractGroupSubcontract(groupId, subcontractId) {
+    return await this.makeRequest(
+      `/contract-groups/${encodeURIComponent(groupId)}/contracts/${encodeURIComponent(subcontractId)}`, 'DELETE', null, {}, NO_RETRY
+    );
   }
 
   /**

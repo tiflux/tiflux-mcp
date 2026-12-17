@@ -42,7 +42,7 @@ const MEMBERS_BUDGET = 20000;
 
 const schema = {
   name: 'get_contract_group',
-  description: 'Buscar o detalhe de um grupo de contrato (modalidade Compartilhado) pelo ID: nome, cliente, tipo, situação (Ativo/Inativo/Expirado/Cancelado — derivada da expiração e do cadastro; o endpoint devolve 200 mesmo para grupo inativo ou expirado, que list_contracts esconde; sufixo "(faturado)" quando o grupo já foi faturado), expiração, duração, renovação automática, faturamento (automático com N dias antes do vencimento, ou em lote), lembretes de consumo (um alerta por linha: escopo contrato e/ou deslocamentos, percentuais e e-mails), último aditivo (número, versão, dia de vencimento, valor mensal, taxa, desconto em R$ ou %, descrição), avisos de vencimento e reajuste (e-mail, dias antes), deslocamentos ativos (valor e quantidade inclusa no período; valor "--" sem a permissão de valores), anexos (nome, tipo, tamanho e link temporário) e os contratos-membro do grupo (membro que não aceita apontamento vem marcado "(não permite apontar)"; a flag "Permitir apontar" é por contrato-membro, o grupo não tem uma própria). Para aditivos anteriores do grupo, use get_contract_history com contract_group_id. O ID precisa vir de uma linha "· grupo" de list_contracts — grupos e contratos têm IDs independentes, o mesmo número pode existir nos dois, e um ID de contrato comum não serve aqui (404). Campos monetários do aditivo (valor, desconto, taxa) vêm "--" sem a permissão "Visualizar valores dos tickets" — mesma regra de list_contracts e get_contract. Requer permissão "Visualizar contratos" + Licença Tickets.',
+  description: 'Buscar o detalhe de um grupo de contrato (modalidade Compartilhado) pelo ID: nome, cliente, tipo, situação (Ativo/Inativo/Expirado/Cancelado — derivada da expiração e do cadastro; o endpoint devolve 200 mesmo para grupo inativo ou expirado, que list_contracts esconde; sufixo "(faturado)" quando o grupo já foi faturado), expiração, duração, renovação automática, faturamento (automático com N dias antes do vencimento, ou em lote), lembretes de consumo (um alerta por linha: escopo contrato e/ou deslocamentos, percentuais e e-mails), último aditivo (número, versão, dia de vencimento, crédito mensal, valor adicional mensal, desconto em R$ ou %, descrição — os mesmos rótulos de list_contract_riders e get_contract_rider), avisos de vencimento e reajuste (e-mail, dias antes), deslocamentos ativos (valor e quantidade inclusa no período; valor "--" sem a permissão de valores), anexos (nome, tipo, tamanho e link temporário) e os contratos-membro do grupo (membro que não aceita apontamento vem marcado "(não permite apontar)"; a flag "Permitir apontar" é por contrato-membro, o grupo não tem uma própria). Para aditivos anteriores do grupo, use get_contract_history com contract_group_id. Para alterar o grupo, use as tools de contrato com contract_group_id (update_contract, create_contract_rider, update_contract_rider, cancel_contract...) e, para subcontratos (contratos-membro), create/update/delete_contract_subcontract. O ID precisa vir de uma linha "· grupo" de list_contracts — grupos e contratos têm IDs independentes, o mesmo número pode existir nos dois, e um ID de contrato comum não serve aqui (404). Campos monetários do aditivo (crédito mensal, valor adicional mensal, desconto) vêm "--" sem a permissão "Visualizar valores dos tickets" — mesma regra de list_contracts e get_contract. Requer permissão "Visualizar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -76,8 +76,8 @@ function formatLastRiderRich(lastRider) {
   if (!lastRider) return '*Nenhum aditivo encontrado.*\n';
   const descricao = lastRider.description ? truncate(lastRider.description, 800) : '—';
   const lines = [
-    ...lastRiderHeaderLines(lastRider),
-    `- Taxa: ${currencyBRL(lastRider.tax)}`,
+    ...lastRiderHeaderLines(lastRider, 'Crédito mensal'),
+    `- Valor adicional mensal: ${currencyBRL(lastRider.tax)}`,
     `- Desconto: ${discountCell(lastRider.discount_type, lastRider.discount_value)}`,
     `- Descrição: ${descricao}`
   ];
@@ -114,7 +114,7 @@ function formatContractGroup(group, verbosity) {
     const clientLabel = group.client ? `${group.client.name} (#${group.client.id})` : '—';
     const valorMensal = currencyBRL(group.last_rider?.value);
     let text = `**${group.name || 'N/A'}** (#${group.id})\n`;
-    text += `Cliente: ${clientLabel} · Situação: ${situacao} · Valor mensal: ${valorMensal}\n`;
+    text += `Cliente: ${clientLabel} · Situação: ${situacao} · Crédito mensal: ${valorMensal}\n`;
     text += `Membros: ${formatMembersCompact(group.contracts)}`;
     const counts = formatContractExtrasCompact(group);
     if (counts) text += `\n${counts}`;

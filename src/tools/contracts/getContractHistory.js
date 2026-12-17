@@ -33,7 +33,7 @@ const { parseIntStrict, ValidationError } = require('../_shared/validators');
 const { escapeCell } = require('../_shared/markdown');
 const {
   contractsLicenseErrorResponse, contractApiErrorResponse, contractsAccessDeniedResponse,
-  requirePositiveIdField, discountCell, contractNotFoundHint, GROUP_NOT_FOUND_HINT
+  resolveContractOwner, discountCell, contractNotFoundHint, GROUP_NOT_FOUND_HINT
 } = require('../_shared/contractShared');
 
 const PAGE_SIZE = 200;
@@ -83,19 +83,10 @@ const schema = {
 };
 
 function resolveTarget(args) {
-  const hasContract = args.contract_id !== undefined && args.contract_id !== null;
-  const hasGroup = args.contract_group_id !== undefined && args.contract_group_id !== null;
-  if (hasContract === hasGroup) {
-    throw new ValidationError('Informe exatamente um entre contract_id e contract_group_id', {
-      hint: 'Envie só contract_id (linha sem "· grupo" de list_contracts) ou só contract_group_id (linha "· grupo"), nunca os dois nem nenhum. Para achar o ID, use list_contracts.'
-    });
-  }
-  if (hasContract) {
-    const id = requirePositiveIdField(args, 'contract_id');
-    return { id, isGroup: false, label: `contrato #${id}`, method: 'getContractHistories' };
-  }
-  const id = requirePositiveIdField(args, 'contract_group_id');
-  return { id, isGroup: true, label: `grupo de contrato #${id}`, method: 'getContractGroupHistories' };
+  const owner = resolveContractOwner(args, { message: 'Informe exatamente um entre contract_id e contract_group_id' });
+  return owner.isGroup
+    ? { id: owner.ownerId, isGroup: true, label: owner.label, method: 'getContractGroupHistories' }
+    : { id: owner.ownerId, isGroup: false, label: owner.label, method: 'getContractHistories' };
 }
 
 function resolveEventsLimit(value) {

@@ -2,8 +2,10 @@
  * Erros comuns das tools de escrita/leitura de contrato (spec 2026-11-25-contratos-horas-criar-aditivos-
  * notificacoes-deslocamentos; Credito e pendencias do faturamento automatico: spec 2026-12-01-contratos-credito-
  * escrita-pendencias-faturamento-automatico; Livre e Por atendimento: spec 2026-12-14-contratos-livre-por-
- * atendimento-escrita). A API grava Livre, Credito, Horas, Horas cumulativas, SaaS/Produto e Por atendimento;
- * so Compartilhado ainda volta 422 de modalidade.
+ * atendimento-escrita). A API grava Livre, Credito, Horas, Horas cumulativas, SaaS/Produto e Por atendimento
+ * pelas rotas /contracts; Compartilhado (grupo de contrato) tem rotas proprias em /contract-groups (spec
+ * 2026-12-17-contratos-compartilhado-escrita-grupo-e-subcontratos) e so volta 422 de modalidade quando chega
+ * pela rota de contrato.
  *
  * Os 422 do concern `ContractWritable` da API v2 se repetem em praticamente
  * todas as rotas de escrita (modalidade, cancelado, inativo, vencido, sem
@@ -36,13 +38,19 @@ function detailIncludes(detail, key, fragment) {
 }
 
 /**
- * 422 `modality` "not supported": hoje so Compartilhado (grupo de contrato) chega aqui. O nome
- * historico (ONLY_HOURS_MESSAGE) fica por compatibilidade de import.
+ * 422 `modality` "not supported" na rota /contracts: so Compartilhado (grupo de contrato) chega aqui, e o
+ * grupo tem rotas proprias. O nome historico (ONLY_HOURS_MESSAGE) fica por compatibilidade de import.
  */
 const ONLY_HOURS_MESSAGE =
-  'Contrato **Compartilhado** (grupo de contrato) ainda não é alterado pela API: consulte com `get_contract_group` ' +
-  'e faça a operação pelo portal do TiFlux. As demais modalidades (Livre, Crédito, Horas, Horas cumulativas, ' +
-  'SaaS/Produto e Por atendimento) são gravadas pelo MCP.';
+  'Contrato **Compartilhado** (grupo de contrato) é gravado pelas rotas de grupo: informe `contract_group_id` ' +
+  '(linha "· grupo" de `list_contracts`) em vez de `contract_id`. Para criar um grupo, use `create_contract` com ' +
+  '`subcontracts` (ao menos um subcontrato, com os 3 valores-hora).';
+
+/** Contrato-membro (subcontrato) de grupo: a operacao vai pelo grupo. */
+const SHARED_MEMBER_MESSAGE =
+  'O ID é de um subcontrato (contrato-membro) de grupo de contrato (Compartilhado). Subcontratos são alterados pelo ' +
+  'grupo: informe `contract_group_id` (ache o grupo na linha "· grupo" de `list_contracts`; `get_contract_group` ' +
+  'lista os subcontratos). Permitir apontar de um subcontrato: `update_contract_subcontract`.';
 
 /** 422 `automatic_renewal`: cita a modalidade do texto da API (en.yml `*_automatic_renewal_not_available`). */
 function automaticRenewalMessage(msg) {
@@ -86,33 +94,115 @@ const AUTOMATIC_BILLING_PENDENCIES_MESSAGE = (msg) =>
   `(API: ${msg})`;
 
 /**
+ * 422 do grupo de contrato e dos subcontratos (spec 2026-12-17-contratos-compartilhado-escrita-grupo-e-subcontratos;
+ * mensagens literais em api-analysis.md da spec). Fragmentos exclusivos das rotas /contract-groups.
+ */
+const GROUP_422 = [
+  {
+    key: '*', fragment: 'has appointments in this rider',
+    message: 'O subcontrato tem apontamentos neste aditivo: nome e valores-hora não mudam mais nele. Para mudar o valor da hora, gere um novo aditivo do grupo com `create_contract_rider` (contract_group_id + subcontracts).'
+  },
+  {
+    key: '*', fragment: 'is not a contract of this contract group',
+    message: 'O subcontrato não pertence ao grupo ou não está ativo no último aditivo. Confira os subcontratos com `get_contract_group`; para incluir um novo, use `create_contract_subcontract`.'
+  },
+  {
+    key: '*', fragment: 'only existing contract',
+    message: 'Não dá para remover o único subcontrato ativo do grupo. Para encerrar o grupo inteiro, use `cancel_contract` com `contract_group_id`.'
+  },
+  {
+    key: '*', fragment: 'mandatory to contain at least 1 registered contract',
+    message: 'O grupo precisa manter ao menos 1 subcontrato ativo.'
+  },
+  {
+    key: '*', fragment: 'Contract group empty',
+    message: 'O grupo precisa de ao menos 1 subcontrato em `subcontracts` (nome e os 3 valores-hora).'
+  },
+  {
+    key: '*', fragment: 'name duplicate',
+    message: 'Já existe um subcontrato ativo com esse nome no grupo. Use outro nome.'
+  },
+  {
+    key: '*', fragment: 'must list every active contract',
+    message: (msg) => `O reajuste de grupo precisa listar TODOS os subcontratos ativos do grupo em \`subcontracts\` (${msg}). Confira com \`get_contract_group\` ou envie \`percentage\` para o MCP completar os ausentes.`
+  },
+  {
+    key: '*', fragment: 'Percentage discount is not allowed',
+    message: 'Neste tipo de contrato (inclusive grupo Compartilhado) o desconto é só em R$: envie `discount_value` em reais.'
+  },
+  {
+    key: '*', fragment: 'Contract group not found',
+    message: 'Grupo de contrato não encontrado nesta organização. Confira o ID na linha "· grupo" de `list_contracts`.'
+  },
+  {
+    key: '*', fragment: 'already been readjusted',
+    message: 'O grupo já foi reajustado (o `rider_id` não é mais o último aditivo). Confira os pendentes em `list_contract_readjustments`.'
+  }
+];
+
+/** Rotulos dos campos de `contracts[N].campo` (subcontratos). */
+const SUBCONTRACT_FIELD_LABELS = {
+  internal_value: 'hora interna',
+  external_value: 'hora externa',
+  remote_value: 'hora remota',
+  name: 'nome',
+  id: 'ID',
+  allow_appointment: 'Permitir apontar'
+};
+
+const SUBCONTRACT_KEY = /^contracts\[(\d+)\](?:\.(\w+))?$/;
+
+/**
+ * Rotulo do subcontrato de uma chave `contracts[N]`. A API usa a POSICAO na lista enviada (validador, PUT,
+ * POST /contract-groups) ou o ID do contrato (cascata do POST riders e do cancel) — o slice diz qual em `ref.mode`:
+ * 'position' | 'id' | 'auto' (ID quando N e um subcontrato conhecido; senao posicao).
+ *
+ * @param {number} n
+ * @param {{mode: string, sent?: Array<number|undefined>, sentNames?: string[], names?: Map<number,string>}} ref
+ */
+function describeSubcontract(n, ref) {
+  const sent = ref.sent || [];
+  const names = ref.names || new Map();
+  let id = null;
+  if (ref.mode === 'id') id = n;
+  else if (ref.mode === 'auto' && (names.has(n) || sent.includes(n))) id = n;
+  else id = sent[n] ?? null;
+  if (id === null) {
+    const sentName = ref.sentNames?.[n];
+    return sentName ? `subcontrato "${sentName}"` : `subcontrato na posição ${n} da lista`;
+  }
+  const name = names.get(id);
+  const nameTag = name ? ` (${name})` : '';
+  return `subcontrato #${id}${nameTag}`;
+}
+
+/**
  * Mapeamentos comuns. `key` = campo do detail ('*' = qualquer), `fragment` =
  * trecho da mensagem em ingles, `message` = texto ou `(msg, ctx) => texto`.
  */
 const COMMON_422 = [
-  {
-    key: 'modality', fragment: '(shared)',
-    message: 'O ID é de um contrato-membro de grupo de contrato (Compartilhado). Membros e grupos não são alteráveis pela API — use o portal do TiFlux.'
-  },
+  { key: 'modality', fragment: '(shared)', message: SHARED_MEMBER_MESSAGE },
   { key: 'modality', fragment: 'not supported', message: ONLY_HOURS_MESSAGE },
   { key: 'automatic_billing', fragment: 'Complete the client registration', message: AUTOMATIC_BILLING_PENDENCIES_MESSAGE },
   { key: 'automatic_billing', fragment: 'Complete o cadastro do cliente', message: AUTOMATIC_BILLING_PENDENCIES_MESSAGE },
   {
     key: '*', fragment: 'cancelled contract',
-    message: (_m, ctx) => `O contrato${ctx.label} está cancelado. Só \`delete_contract_rider\` (excluir o aditivo de cancelamento) desfaz o cancelamento.`
+    message: (_m, ctx) => (ctx.subject.startsWith('O grupo de contrato')
+      ? `${ctx.subject} está cancelado. Desfazer o cancelamento de grupo não é feito pelo MCP: use o portal do TiFlux.`
+      : `${ctx.subject} está cancelado. Só \`delete_contract_rider\` (excluir o aditivo de cancelamento) desfaz o cancelamento.`)
   },
-  { key: '*', fragment: 'inactive contract', message: (_m, ctx) => `O contrato${ctx.label} está inativo e não aceita esta operação.` },
+  { key: '*', fragment: 'inactive contract', message: (_m, ctx) => `${ctx.subject} está inativo e não aceita esta operação.` },
   {
     key: '*', fragment: 'expired contract',
-    message: (_m, ctx) => `O contrato${ctx.label} está vencido. Contrato vencido só aceita novo aditivo quando há reajuste pendente (\`create_contract_rider\`; veja \`list_contract_readjustments\`).`
+    message: (_m, ctx) => `${ctx.subject} está vencido. Contrato vencido só aceita novo aditivo quando há reajuste pendente (\`create_contract_rider\`; veja \`list_contract_readjustments\`).`
   },
   {
     key: '*', fragment: 'no active rider',
-    message: (_m, ctx) => `O contrato${ctx.label} não tem aditivo ativo, então não aceita esta operação pela API.`
+    message: (_m, ctx) => `${ctx.subject} não tem aditivo ativo, então não aceita esta operação pela API.`
   },
   {
     key: 'contract_type_id', fragment: 'is invalid',
-    message: 'Tipo de contrato inválido: não existe ou é de outra organização. Liste os tipos com `list_contract_types` (use um tipo de modalidade diferente de Compartilhado).'
+    message: 'Tipo de contrato inválido: não existe ou é de outra organização (ou é de outra modalidade). Liste os tipos com `list_contract_types`; tipo Compartilhado só cria grupo, com `subcontracts` em `create_contract`.'
   },
   { key: 'automatic_renewal', fragment: 'do not have automatic renewal', message: automaticRenewalMessage },
   // Livre e Por atendimento (spec 2026-12-14-contratos-livre-por-atendimento-escrita; en.yml:778-781, contract.rb:97-102).
@@ -194,7 +284,8 @@ const COMMON_422 = [
   {
     key: 'id', fragment: 'already has billings',
     message: 'O aditivo já tem faturamento, então os valores não podem mais ser alterados. Para mudar valores, gere um novo aditivo com `create_contract_rider`.'
-  }
+  },
+  ...GROUP_422
 ];
 
 function resolveMessage(mapping, msg, ctx) {
@@ -220,16 +311,36 @@ function flattenDetailMessages(raw) {
   return [String(raw)];
 }
 
+/** `contracts[N].campo` → { prefix "subcontrato #id (nome) — campo", innerField } ou null. */
+function subcontractField(field, ctx) {
+  const m = SUBCONTRACT_KEY.exec(field);
+  if (!m || !ctx.subcontractRef) return null;
+  const who = describeSubcontract(Number(m[1]), ctx.subcontractRef);
+  const inner = m[2] || 'base';
+  const label = m[2] ? ` — ${SUBCONTRACT_FIELD_LABELS[inner] || inner}` : '';
+  return { prefix: `**${who}${label}:**`, innerField: inner };
+}
+
+/** Linha traduzida de uma mensagem do `detail` (`hit` = mapeamento achado ou undefined). */
+function detailLine(field, msg, mappings, context) {
+  const sub = subcontractField(field, context);
+  const matchField = sub ? sub.innerField : field;
+  const hit = mappings.find(m => (m.key === '*' || m.key === matchField) && (!m.match || m.match(matchField)) && msg.includes(m.fragment));
+  const text = hit ? resolveMessage(hit, msg, { ...context, field: matchField }) : null;
+  if (sub) return { hit, line: `• ${sub.prefix} ${text || msg}` };
+  return { hit, line: text ? `• ${text}` : `• **${field}:** ${msg}` };
+}
+
 function translateDetail(detail, specific, ctx) {
   const mappings = [...specific, ...COMMON_422];
   const lines = [];
   let known = false;
+  const context = { subject: `O contrato${ctx.label || ''}`, ...ctx };
   // `detail` fora do formato `{campo: [msgs]}` (string/array solto) vira um campo unico.
   const fields = detail && typeof detail === 'object' && !Array.isArray(detail) ? detail : { detail };
   for (const [field, raw] of Object.entries(fields)) {
     for (const msg of flattenDetailMessages(raw)) {
-      const hit = mappings.find(m => (m.key === '*' || m.key === field) && (!m.match || m.match(field)) && msg.includes(m.fragment));
-      const line = hit ? `• ${resolveMessage(hit, msg, { ...ctx, field })}` : `• **${field}:** ${msg}`;
+      const { hit, line } = detailLine(field, msg, mappings, context);
       if (hit) known = true;
       if (!lines.includes(line)) lines.push(line);
     }
@@ -252,7 +363,27 @@ function contractSubresourceNotFoundHint(contractId, extra = '') {
   const tail = extra ? ` ${extra}` : '';
   return `*Isto acontece quando: (1) o contrato #${contractId} não existe ou é de outra organização; ` +
     `(2) o contrato está **inativo**; ou (3) ele é MEMBRO de um grupo de contrato (Compartilhado) — consulte pelo grupo ` +
-    `com \`get_contract_group\` (linha "· grupo" de \`list_contracts\`).${tail}*`;
+    `com \`get_contract_group\` (linha "· grupo" de \`list_contracts\`) e repita com \`contract_group_id\`.${tail}*`;
+}
+
+/** Dica de 404 nas rotas /contract-groups/{id}/*: grupo inexistente, de outra organizacao ou inativo. */
+function groupSubresourceNotFoundHint(groupId, extra = '') {
+  const tail = extra ? ` ${extra}` : '';
+  return `*Isto acontece quando o grupo de contrato #${groupId} não existe, é de outra organização ou está **inativo**. ` +
+    `O ID precisa vir de uma linha "· grupo" de \`list_contracts\` (grupos e contratos têm IDs independentes); confira com \`get_contract_group\`.${tail}*`;
+}
+
+/**
+ * Opcoes de erro por dono (`resolveContractOwner`): grupo → `groupId` (mensagens e 404 do grupo);
+ * contrato → `contractId` (como antes).
+ */
+function ownerScope(owner) {
+  return owner.isGroup ? { groupId: owner.ownerId } : { contractId: owner.ownerId };
+}
+
+/** Dica de 404 da sub-rota por dono, com o complemento `extra`. */
+function ownerNotFoundHint(owner, extra = '') {
+  return owner.isGroup ? groupSubresourceNotFoundHint(owner.ownerId, extra) : contractSubresourceNotFoundHint(owner.ownerId, extra);
 }
 
 /** Status do transporte para falha sem resposta HTTP (timeout / erro de rede). */
@@ -263,8 +394,12 @@ const UNCERTAIN_STATUSES = new Set(['TIMEOUT', 'CONNECTION_ERROR']);
  * retry, entao o resultado e INCERTO — a API pode ter gravado. Devolve erro que
  * manda conferir o estado antes de tentar de novo; `null` se nao for o caso.
  */
+function isUncertainWrite(response) {
+  return UNCERTAIN_STATUSES.has(response?.status);
+}
+
 function uncertainWriteResponse(title, response) {
-  if (!UNCERTAIN_STATUSES.has(response?.status)) return null;
+  if (!isUncertainWrite(response)) return null;
   return apiFailureResponse(`**❌ ${title}: resultado incerto**`, response,
     '*A API não respondeu a tempo, então não dá para saber se a operação foi gravada. Ela NÃO foi repetida automaticamente. ' +
     'Confira o estado atual (ex.: `get_contract`, `list_contract_riders`) antes de tentar de novo, para não duplicar nem repetir a operação.*');
@@ -338,6 +473,19 @@ function badRequestResponse(title, response) {
   return contractApiErrorResponse(title, response, unpermittedHint(String(response.error || '')));
 }
 
+/** Dica padrao de 404: grupo, contrato ou generica. */
+function defaultNotFoundHint(contractId, groupId) {
+  if (groupId) return groupSubresourceNotFoundHint(groupId);
+  return contractId ? contractSubresourceNotFoundHint(contractId) : '*Confira os IDs informados.*';
+}
+
+/** Contexto das mensagens comuns dos 422 (sujeito "O contrato #N" ou "O grupo de contrato #N"). */
+function unprocessableContext(contractId, groupId, subcontractRef) {
+  const ctx = { contractId, label: contractId ? ` #${contractId}` : '', subcontractRef };
+  if (groupId) ctx.subject = `O grupo de contrato #${groupId}`;
+  return ctx;
+}
+
 /**
  * Resposta de erro da API para as tools de contrato de Credito, Horas e Horas cumulativas.
  *
@@ -345,6 +493,8 @@ function badRequestResponse(title, response) {
  * @param {object} opts
  * @param {string} opts.title - titulo sem Markdown (ex: "Erro ao criar aditivo no contrato #12")
  * @param {number} [opts.contractId] - entra nas mensagens comuns ("O contrato #12 está...")
+ * @param {number} [opts.groupId] - grupo de contrato: mensagens comuns e 404 falam do grupo
+ * @param {object} [opts.subcontractRef] - traduz `contracts[N]` em "subcontrato #id (nome)" (ver describeSubcontract)
  * @param {boolean} [opts.write=true] - escolhe a dica padrao de permissao
  * @param {string} [opts.permissionHint] - dica do 403 (sobrescreve a padrao)
  * @param {string} [opts.notFoundHint] - dica do 404 (padrao: contrato inexistente/inativo/membro de grupo)
@@ -352,7 +502,7 @@ function badRequestResponse(title, response) {
  * @param {string} [opts.rejectionNote] - frase final dos 422
  */
 function contractWriteErrorResponse(response, {
-  title, contractId, write = true, permissionHint, notFoundHint, specific = [],
+  title, contractId, groupId, subcontractRef, write = true, permissionHint, notFoundHint, specific = [],
   rejectionNote = 'O TiFlux recusou a operação pelos motivos acima.'
 }) {
   // Falhas sem processamento conhecido: timeout/rede numa escrita (incerto) e 429 (nada gravado).
@@ -368,14 +518,11 @@ function contractWriteErrorResponse(response, {
   }
 
   if (errorCode === 40401 || response.status === 404) {
-    const hint = notFoundHint || (contractId ? contractSubresourceNotFoundHint(contractId) : '*Confira os IDs informados.*');
-    return contractApiErrorResponse(`${title}: não encontrado`, response, hint);
+    return contractApiErrorResponse(`${title}: não encontrado`, response, notFoundHint || defaultNotFoundHint(contractId, groupId));
   }
 
   if (response.status === 422) {
-    const detail = extractApiErrorDetail(response);
-    const ctx = { contractId, label: contractId ? ` #${contractId}` : '' };
-    const { lines } = translateDetail(detail, specific, ctx);
+    const { lines } = translateDetail(extractApiErrorDetail(response), specific, unprocessableContext(contractId, groupId, subcontractRef));
     const body = lines.length > 0 ? `${lines.join('\n')}\n\n` : '';
     return contractApiErrorResponse(title, response, `${body}*${rejectionNote}*`);
   }
@@ -393,10 +540,39 @@ function contractWriteErrorResponse(response, {
  * @param {Function} call - `() => Promise<response>`
  * @param {object} opts - mesmas opcoes de `contractWriteErrorResponse` + `onSuccess(response)`
  */
-async function runContractRequest(call, { onSuccess, ...errorOpts }) {
+/** O 422 cita algum `contracts[N]`? */
+function citesSubcontract(response) {
+  if (response?.status !== 422) return false;
+  const detail = extractApiErrorDetail(response);
+  return !!detail && typeof detail === 'object' && Object.keys(detail).some(k => SUBCONTRACT_KEY.test(k));
+}
+
+/**
+ * Nomes dos subcontratos para a traducao de `contracts[N]` (best-effort: falha → sem nomes).
+ * `lookup` = `async () => Map<id, nome>`.
+ */
+async function subcontractNames(lookup) {
+  try {
+    return (await lookup()) || new Map();
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * Opcoes extras: `subcontractLookup` (async → Map id→nome), lido so quando o 422 cita `contracts[N]`,
+ * para o rotulo "subcontrato #id (nome)".
+ */
+async function runContractRequest(call, { onSuccess, subcontractLookup, ...errorOpts }) {
   try {
     const response = await call();
-    if (response?.error) return contractWriteErrorResponse(response, errorOpts);
+    if (response?.error) {
+      if (subcontractLookup && errorOpts.subcontractRef && citesSubcontract(response)) {
+        const names = await subcontractNames(subcontractLookup);
+        return contractWriteErrorResponse(response, { ...errorOpts, subcontractRef: { ...errorOpts.subcontractRef, names } });
+      }
+      return contractWriteErrorResponse(response, errorOpts);
+    }
     return await onSuccess(response);
   } catch (error) {
     return toolErrorResponse(errorOpts.title, error);
@@ -416,6 +592,12 @@ module.exports = {
   runContractRequest,
   bodyOrThrow,
   ONLY_HOURS_MESSAGE,
+  SHARED_MEMBER_MESSAGE,
+  GROUP_422,
+  describeSubcontract,
+  groupSubresourceNotFoundHint,
+  ownerScope,
+  ownerNotFoundHint,
   automaticRenewalMessage,
   COMMON_422,
   DEFAULT_WRITE_PERMISSION_HINT,
@@ -426,6 +608,7 @@ module.exports = {
   contractSubresourceNotFoundHint,
   unpermittedHint,
   citesParam,
+  isUncertainWrite,
   uncertainWriteResponse,
   rateLimitedResponse,
   contractWriteErrorResponse

@@ -320,25 +320,69 @@ const REMINDER_OWNER_SCHEMA_PROPS = {
   }
 };
 
+/** Dica padrao quando vem os dois IDs ou nenhum. */
+const CONTRACT_OWNER_HINT =
+  'Envie só contract_id (linha sem "· grupo" de list_contracts) ou só contract_group_id (linha "· grupo"), nunca os dois nem nenhum. Para achar o ID, use list_contracts.';
+
+/** Frase padrao das descriptions das tools que aceitam grupo (spec 2026-12-17, §7). */
+const GROUP_OWNER_SENTENCE =
+  'Grupo de contrato (Compartilhado, linha "· grupo" de list_contracts): informe contract_group_id em vez de contract_id.';
+
 /**
- * Dono do lembrete: exatamente um entre `contract_id` e `contract_group_id`.
- * @returns {{ownerType: 'contracts'|'contract-groups', ownerId: number, label: string}}
+ * Props de schema `contract_id` + `contract_group_id` (exatamente um dos dois). Nenhum vai no `required`
+ * do schema; o runtime exige um (`resolveContractOwner`).
+ * @param {string} [contractDescription] - descricao do `contract_id` (padrao: generica)
+ * @param {string} [groupDescription] - descricao do `contract_group_id`
  */
-function resolveReminderOwner(args) {
+function contractOwnerSchemaProps(
+  contractDescription = 'ID do contrato individual (list_contracts, linha sem "· grupo"). Inteiro positivo. Informe este OU contract_group_id.',
+  groupDescription = 'ID do grupo de contrato (Compartilhado) — linha "· grupo" de list_contracts. Inteiro positivo. Informe este OU contract_id.'
+) {
+  return {
+    contract_id: { type: 'number', description: contractDescription },
+    contract_group_id: { type: 'number', description: groupDescription }
+  };
+}
+
+/**
+ * Dono de uma operacao de contrato: exatamente um entre `contract_id` e `contract_group_id`
+ * (spec 2026-12-17-contratos-compartilhado-escrita-grupo-e-subcontratos). Generaliza o dono dos
+ * lembretes e do historico.
+ *
+ * @param {object} args
+ * @param {{message?: string}} [opts] - texto do erro quando vem os dois ou nenhum
+ * @returns {{ownerType: 'contracts'|'contract-groups', ownerId: number, label: string, isGroup: boolean}}
+ */
+function resolveContractOwner(args, { message = 'Informe exatamente um entre contract_id (contrato) e contract_group_id (grupo de contrato).' } = {}) {
   const hasContract = args?.contract_id !== undefined && args?.contract_id !== null;
   const hasGroup = args?.contract_group_id !== undefined && args?.contract_group_id !== null;
   if (hasContract === hasGroup) {
-    throw new ValidationError(
-      'Informe exatamente um dono do lembrete: contract_id (contrato) OU contract_group_id (grupo de contrato).',
-      { hint: 'Envie só contract_id (linha sem "· grupo" de list_contracts) ou só contract_group_id (linha "· grupo"), nunca os dois nem nenhum. Para achar o ID, use list_contracts.' }
-    );
+    throw new ValidationError(message, { hint: CONTRACT_OWNER_HINT });
   }
   if (hasContract) {
     const id = requirePositiveIdField(args, 'contract_id');
-    return { ownerType: 'contracts', ownerId: id, label: `contrato #${id}` };
+    return { ownerType: 'contracts', ownerId: id, label: `contrato #${id}`, isGroup: false };
   }
   const id = requirePositiveIdField(args, 'contract_group_id');
-  return { ownerType: 'contract-groups', ownerId: id, label: `grupo de contrato #${id}` };
+  return { ownerType: 'contract-groups', ownerId: id, label: `grupo de contrato #${id}`, isGroup: true };
+}
+
+/**
+ * Argumentos extras do transporte por dono: grupo acrescenta `'contract-groups'` (ultimo parametro dos
+ * metodos de `tiflux-api.js`); contrato nao muda a chamada de antes.
+ */
+function ownerArgs(owner) {
+  return owner.isGroup ? [owner.ownerType] : [];
+}
+
+/**
+ * Dono do lembrete: exatamente um entre `contract_id` e `contract_group_id`.
+ * @returns {{ownerType: 'contracts'|'contract-groups', ownerId: number, label: string, isGroup: boolean}}
+ */
+function resolveReminderOwner(args) {
+  return resolveContractOwner(args, {
+    message: 'Informe exatamente um dono do lembrete: contract_id (contrato) OU contract_group_id (grupo de contrato).'
+  });
 }
 
 /** Converte um percentual (inteiro ou string so-digitos) para numero; null quando invalido. */
@@ -561,6 +605,11 @@ module.exports = {
   pageBeyondEndMessage,
   REMINDER_ALERT_SCOPES,
   REMINDER_OWNER_SCHEMA_PROPS,
+  CONTRACT_OWNER_HINT,
+  GROUP_OWNER_SENTENCE,
+  contractOwnerSchemaProps,
+  resolveContractOwner,
+  ownerArgs,
   resolveReminderOwner,
   buildReminderBody,
   reminderValidationResponse,

@@ -29,6 +29,13 @@
  *   - 422 (42202 ou 42201) — o mapeamento e por `detail`, nao por error_code.
  *   - Cada campo alterado grava uma linha no historico (`get_contract_history`,
  *     descricao com prefixo `[API]`).
+ *
+ * Grupo de contrato (`contract_group_id`, spec 2026-12-17-contratos-compartilhado-escrita-grupo-e-subcontratos):
+ * PUT /contract-groups/{id} com name, automatic_renewal, billing_in_batch, automatic_billing,
+ * billing_days_before, technical_observations e `rider{due_day, description}`. `allow_appointment` e por
+ * subcontrato (update_contract_subcontract) e `permit_appointments_readjustment` nao existe no grupo: os dois
+ * e as demais chaves de `rider` sao recusados localmente (a API responderia 400). Com `contract_group_id`
+ * explicito, a colisao de ID grupo × contrato (BL-036) acaba para quem usa o parametro.
  */
 
 const { textResponse } = require('../_shared/response');
@@ -41,8 +48,13 @@ const {
   contractsLicenseErrorResponse, contractApiErrorResponse, requirePositiveIdField,
   PRE_WRITE_READ_OPTIONS, discountCell
 } = require('../_shared/contractShared');
-const { translateDetail, uncertainWriteResponse, rateLimitedResponse, unpermittedHint, citesParam } = require('../_shared/contractWriteErrors');
-const { pickFields, CONTRACT_RIDER_RULES, MODALITY_RIDER_RULES } = require('./contractBody');
+const {
+  translateDetail, uncertainWriteResponse, rateLimitedResponse, unpermittedHint, citesParam,
+  runContractRequest, bodyOrThrow, SHARED_MEMBER_MESSAGE, ONLY_HOURS_MESSAGE
+} = require('../_shared/contractWriteErrors');
+const { resolveContractOwner } = require('../_shared/contractShared');
+const { pickFields, CONTRACT_RIDER_RULES, MODALITY_RIDER_RULES, CONTRACT_RULES } = require('./contractBody');
+const { formatGroupSaved } = require('./contractGroupWrite');
 
 const UPDATABLE_FIELDS = [
   'allow_appointment',
@@ -108,13 +120,17 @@ const MANAGE_PERMISSION_HINT =
 
 const schema = {
   name: 'update_contract',
-  description: 'Editar um contrato individual (PUT parcial — só os campos informados são enviados): cadastro, faturamento e o aditivo vigente. Aceita SOMENTE ID de contrato (o ID de list_contracts kind=contract, linha sem sufixo "· grupo", ou o de get_contract). Grupo de contrato NÃO é editável por esta tool: a API v2 não tem PUT de grupo, e grupo e contrato têm numerações independentes — passar um ID de grupo altera o contrato avulso que tiver o mesmo número. Contrato-membro de grupo Compartilhado também é recusado pela API (422 de modalidade); grupo e membros seguem pelo portal. Campos de cadastro: allow_appointment ("Permitir apontar"; com false, os aditivos do contrato somem de get_ticket_service_types e create_appointment é recusado), permit_appointments_readjustment, automatic_renewal, name e technical_observations. Faturamento: automatic_billing, billing_days_before (0 a 28; obrigatório com automatic_billing true) e billing_in_batch. Com a integração Asaas ativa na organização, ligar automatic_billing exige o cadastro completo do cliente — endereço (create_client_address), CPF/CNPJ e e-mail financeiro (update_client: social_revenue, email_financial) e a integração Asaas do cliente (só pelo portal); sem isso a API recusa e lista o que falta. ATENÇÃO — campos de faturamento e do objeto rider mexem na cobrança do cliente: confirme os valores com o usuário antes de chamar (a resposta mostra o valor anterior ao lado do novo, quando o contrato pôde ser lido antes). Aditivo vigente (objeto rider): due_day (1 a 28), description, value, discount_value e, em Horas, qtd_hours e surplus_hour_value (em Crédito, tax — valor adicional mensal; em Livre, max_equipments e additional_equipment_value, e discount_value segue o tipo de desconto do contrato — se percentual, fração: 0.1 = 10%; em Por atendimento (Por ticket na API), qtd_tickets — franquia de atendimentos — e surplus_ticket_value — valor do atendimento excedente); due_day e description valem mesmo em aditivo já faturado, os valores não. Os valores-hora de Crédito (internal_value, external_value, remote_value) NÃO são editáveis aqui: use update_contract_rider (último aditivo, sem apontamentos) ou create_contract_rider. Antes de mudar rider.due_day, automatic_billing ou billing_days_before, rode preview_contract_billing (prévia sem gravar das parcelas que ficariam com data no passado). Contrato cancelado com data passada só aceita os campos de faturamento; contrato vencido não altera automatic_renewal, allow_appointment nem os valores do aditivo. Em SaaS/Produto, o objeto rider aceita só due_day e description (os itens mudam com update_contract_rider, no último aditivo sem faturamento, ou create_contract_rider). Para mudar valores a partir de uma data, gere um novo aditivo com create_contract_rider. Contratos Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto e Por atendimento são editáveis pelo MCP (Compartilhado, só pelo portal). permit_appointments_readjustment só existe em Livre e SaaS/Produto. Horas cumulativas e Por atendimento não têm renovação automática (automatic_renewal true é recusado, salvo se já estiver gravado assim); o ciclo de acúmulo de Horas cumulativas não muda aqui (use create_contract_rider). Cada campo alterado grava uma linha no histórico do contrato (get_contract_history, prefixo "[API]"). Requer a permissão "Gerenciar contratos" + Licença Tickets.',
+  description: 'Editar um contrato individual (PUT parcial — só os campos informados são enviados): cadastro, faturamento e o aditivo vigente. contract_id aceita SOMENTE ID de contrato (o ID de list_contracts kind=contract, linha sem sufixo "· grupo", ou o de get_contract): grupo e contrato têm numerações independentes, e um ID de grupo em contract_id altera o contrato avulso que tiver o mesmo número. Grupo de contrato (Compartilhado, linha "· grupo" de list_contracts): informe contract_group_id em vez de contract_id; no grupo valem name, automatic_renewal, billing_in_batch, automatic_billing, billing_days_before, technical_observations e rider só com due_day e description (crédito mensal, adicional e desconto mudam com update_contract_rider ou create_contract_rider; Permitir apontar é por subcontrato: update_contract_subcontract). Contrato-membro (subcontrato) de grupo é recusado pela API (422 de modalidade): use o grupo. Campos de cadastro: allow_appointment ("Permitir apontar"; com false, os aditivos do contrato somem de get_ticket_service_types e create_appointment é recusado), permit_appointments_readjustment, automatic_renewal, name e technical_observations. Faturamento: automatic_billing, billing_days_before (0 a 28; obrigatório com automatic_billing true) e billing_in_batch. Com a integração Asaas ativa na organização, ligar automatic_billing exige o cadastro completo do cliente — endereço (create_client_address), CPF/CNPJ e e-mail financeiro (update_client: social_revenue, email_financial) e a integração Asaas do cliente (só pelo portal); sem isso a API recusa e lista o que falta. ATENÇÃO — campos de faturamento e do objeto rider mexem na cobrança do cliente: confirme os valores com o usuário antes de chamar (a resposta mostra o valor anterior ao lado do novo, quando o contrato pôde ser lido antes). Aditivo vigente (objeto rider): due_day (1 a 28), description, value, discount_value e, em Horas, qtd_hours e surplus_hour_value (em Crédito, tax — valor adicional mensal; em Livre, max_equipments e additional_equipment_value, e discount_value segue o tipo de desconto do contrato — se percentual, fração: 0.1 = 10%; em Por atendimento (Por ticket na API), qtd_tickets — franquia de atendimentos — e surplus_ticket_value — valor do atendimento excedente); due_day e description valem mesmo em aditivo já faturado, os valores não. Os valores-hora de Crédito (internal_value, external_value, remote_value) NÃO são editáveis aqui: use update_contract_rider (último aditivo, sem apontamentos) ou create_contract_rider. Antes de mudar rider.due_day, automatic_billing ou billing_days_before, rode preview_contract_billing (prévia sem gravar das parcelas que ficariam com data no passado). Contrato cancelado com data passada só aceita os campos de faturamento; contrato vencido não altera automatic_renewal, allow_appointment nem os valores do aditivo. Em SaaS/Produto, o objeto rider aceita só due_day e description (os itens mudam com update_contract_rider, no último aditivo sem faturamento, ou create_contract_rider). Para mudar valores a partir de uma data, gere um novo aditivo com create_contract_rider. Contratos Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto e Por atendimento são editáveis com contract_id; grupo Compartilhado, com contract_group_id. permit_appointments_readjustment só existe em Livre e SaaS/Produto. Horas cumulativas e Por atendimento não têm renovação automática (automatic_renewal true é recusado, salvo se já estiver gravado assim); o ciclo de acúmulo de Horas cumulativas não muda aqui (use create_contract_rider). Cada campo alterado grava uma linha no histórico do contrato (get_contract_history, prefixo "[API]"). Requer a permissão "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
       contract_id: {
         type: 'number',
-        description: 'ID do contrato — SOMENTE contrato (list_contracts kind=contract, linha sem sufixo "· grupo", ou get_contract). Nunca um ID de grupo: as numerações são independentes e o PUT editaria o contrato avulso de mesmo número. Inteiro positivo, obrigatório.'
+        description: 'ID do contrato — SOMENTE contrato (list_contracts kind=contract, linha sem sufixo "· grupo", ou get_contract). Nunca um ID de grupo: as numerações são independentes e o PUT editaria o contrato avulso de mesmo número (para grupo, use contract_group_id). Informe este OU contract_group_id.'
+      },
+      contract_group_id: {
+        type: 'number',
+        description: 'ID do grupo de contrato (Compartilhado) — linha "· grupo" de list_contracts. Informe este OU contract_id.'
       },
       allow_appointment: {
         type: 'boolean',
@@ -166,7 +182,7 @@ const schema = {
         }
       }
     },
-    required: ['contract_id']
+    required: []
   }
 };
 
@@ -220,15 +236,8 @@ function validateBody(contractId, body) {
 
 /** 422 especificos do update_contract (avaliados antes dos comuns de `contractWriteErrors`). */
 const UPDATE_422 = [
-  {
-    key: 'modality', fragment: '(shared)',
-    message: 'O ID informado é de um contrato-membro de grupo de contrato (Compartilhado). ' +
-      'Membros e grupos não são editáveis pela API — edite pelo portal do TiFlux.'
-  },
-  {
-    key: 'modality', fragment: 'not supported',
-    message: 'Só contratos de **Horas**, **Horas cumulativas**, **Crédito** e **SaaS/Produto** são editáveis pelo MCP. A modalidade deste contrato não é suportada — edite pelo portal do TiFlux.'
-  },
+  { key: 'modality', fragment: '(shared)', message: SHARED_MEMBER_MESSAGE },
+  { key: 'modality', fragment: 'not supported', message: ONLY_HOURS_MESSAGE },
   {
     key: '*', fragment: 'cancelled contract',
     message: (_m, ctx) => `O contrato${ctx.label} está cancelado e não pode ser editado (contrato cancelado com data passada só aceita os campos de faturamento, sem \`rider\`).`
@@ -398,7 +407,69 @@ function formatUpdated(contractId, body, data, previous = null) {
   return lines.join('\n');
 }
 
-async function execute(args, { api }) {
+// ---------------------------------------------------------------------------
+// Grupo de contrato (contract_group_id)
+// ---------------------------------------------------------------------------
+
+const GROUP_FIELD_RULES = {
+  name: CONTRACT_RULES.name,
+  automatic_renewal: CONTRACT_RULES.automatic_renewal,
+  billing_in_batch: CONTRACT_RULES.billing_in_batch,
+  automatic_billing: CONTRACT_RULES.automatic_billing,
+  billing_days_before: CONTRACT_RULES.billing_days_before,
+  technical_observations: CONTRACT_RULES.technical_observations
+};
+const GROUP_RIDER_EDIT_RULES = { due_day: CONTRACT_RIDER_RULES.due_day, description: CONTRACT_RIDER_RULES.description };
+
+/** Corpo do PUT /contract-groups/{id}, com as recusas locais. */
+function buildGroupBody(args) {
+  if (args.allow_appointment !== undefined) {
+    return { error: 'No grupo de contrato, Permitir apontar é por subcontrato: use `update_contract_subcontract` (contract_group_id + subcontract_id).' };
+  }
+  if (args.permit_appointments_readjustment !== undefined) {
+    return { error: '`permit_appointments_readjustment` não existe no grupo de contrato (só em contratos Livre e SaaS/Produto).' };
+  }
+  const top = pickFields(args, GROUP_FIELD_RULES);
+  if (top.error) return top;
+  const body = top.body;
+  if (args.rider !== undefined) {
+    if (!args.rider || typeof args.rider !== 'object' || Array.isArray(args.rider)) return { error: '`rider` deve ser um objeto (ex.: { "due_day": 10 }).' };
+    const other = Object.keys(args.rider).filter(k => !(k in GROUP_RIDER_EDIT_RULES));
+    if (other.length > 0) {
+      return {
+        error: `No grupo, \`rider\` aceita só due_day e description (recebido: ${other.join(', ')}). ` +
+          'Crédito mensal, adicional e desconto mudam com `update_contract_rider` (último aditivo sem faturamento) ou `create_contract_rider`.'
+      };
+    }
+    const rider = pickFields(args.rider, GROUP_RIDER_EDIT_RULES, 'rider.');
+    if (rider.error) return rider;
+    if (Object.keys(rider.body).length > 0) body.rider = rider.body;
+  }
+  if (Object.keys(body).length === 0) {
+    return { error: `Nenhum campo para atualizar. No grupo, informe ao menos um entre: ${Object.keys(GROUP_FIELD_RULES).join(', ')} ou rider.{due_day, description}.` };
+  }
+  return { body };
+}
+
+async function executeGroup(args, api, verbosity, groupId) {
+  const body = bodyOrThrow(buildGroupBody(args));
+  return runContractRequest(() => api.updateContractGroup(groupId, body), {
+    title: `Erro ao atualizar o grupo de contrato #${groupId}`,
+    groupId, permissionHint: MANAGE_PERMISSION_HINT,
+    onSuccess: (response) => {
+      const notes = [];
+      if (body.rider?.due_day !== undefined || body.automatic_billing !== undefined || body.billing_days_before !== undefined) {
+        notes.push('*Vencimento/faturamento alterado: os ciclos em aberto foram recalculados (a prévia é `preview_contract_billing` com contract_group_id).*');
+      }
+      notes.push(`*Campos enviados: ${Object.keys(body).join(', ')}.*`);
+      return textResponse(formatGroupSaved(`Grupo de contrato #${groupId} atualizado`, response.data, verbosity, notes));
+    }
+  });
+}
+
+async function execute(args, { api, verbosity }) {
+  const owner = resolveContractOwner(args);
+  if (owner.isGroup) return executeGroup(args, api, verbosity, owner.ownerId);
   const contract_id = requirePositiveIdField(args, 'contract_id');
   const body = buildBody(args);
   const riderResult = buildRider(args.rider);

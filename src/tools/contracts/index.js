@@ -37,7 +37,11 @@ const slices = [
   require('./cancelContract'),
   require('./deleteContract'),
   require('./previewContractBilling'),
-  require('./readjustContracts')
+  require('./readjustContracts'),
+  // Subcontratos de grupo de contrato (spec 2026-12-17-contratos-compartilhado-escrita-grupo-e-subcontratos)
+  require('./createContractSubcontract'),
+  require('./updateContractSubcontract'),
+  require('./deleteContractSubcontract')
 ];
 
 class ContractTools {

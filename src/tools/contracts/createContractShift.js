@@ -11,9 +11,10 @@
 
 const { textResponse } = require('../_shared/response');
 const { withValidationResponse } = require('../_shared/errors');
-const { requirePositiveIdField, isObjectPayload, formatShiftItem } = require('../_shared/contractShared');
-const { runContractRequest, bodyOrThrow } = require('../_shared/contractWriteErrors');
+const { isObjectPayload, formatShiftItem, resolveContractOwner, ownerArgs, contractOwnerSchemaProps } = require('../_shared/contractShared');
+const { runContractRequest, bodyOrThrow, ownerScope } = require('../_shared/contractWriteErrors');
 const { pickFields, missingFields } = require('./contractBody');
+const { ownerLine } = require('./createContractNotification');
 
 const SHIFT_RULES = {
   name: { type: 'string', nonBlank: true, trim: true, maxLength: 255 },
@@ -33,35 +34,35 @@ const CREATE_PERMISSION_HINT =
 
 const schema = {
   name: 'create_contract_shift',
-  description: 'Cadastrar um deslocamento em um contrato Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API) (cliente = o do contrato): nome (único entre os deslocamentos ativos), valor por deslocamento excedente e quantidade inclusa por período. Os deslocamentos existentes aparecem em get_contract, com o ID (#). Compartilhado (grupo de contrato): use o portal. Requer "Gerenciar contratos" (clientes do seu grupo técnico) ou "Gerenciar deslocamentos" + Licença Tickets; alterar e excluir exigem "Gerenciar deslocamentos".',
+  description: 'Cadastrar um deslocamento em um contrato Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API) (cliente = o do contrato): nome (único entre os deslocamentos ativos), valor por deslocamento excedente e quantidade inclusa por período. Os deslocamentos existentes aparecem em get_contract, com o ID (#). Grupo de contrato (Compartilhado, linha "· grupo" de list_contracts): informe contract_group_id em vez de contract_id. Requer "Gerenciar contratos" (clientes do seu grupo técnico) ou "Gerenciar deslocamentos" + Licença Tickets; alterar e excluir exigem "Gerenciar deslocamentos".',
   inputSchema: {
     type: 'object',
     properties: {
-      contract_id: { type: 'number', description: 'ID do contrato (list_contracts). Inteiro positivo, obrigatório.' },
+      ...contractOwnerSchemaProps(),
       name: { type: 'string', description: 'Nome do deslocamento (ex.: "Centro"). Obrigatório.' },
       value: { type: 'number', description: 'Valor por deslocamento excedente (≥ 0). Obrigatório.' },
       qtd_per_period: { type: 'number', description: 'Quantidade inclusa por período (inteiro ≥ 0; 0 = nenhum incluso). Obrigatório.' }
     },
-    required: ['contract_id', 'name', 'value', 'qtd_per_period']
+    required: ['name', 'value', 'qtd_per_period']
   }
 };
 
 /** Resumo de um deslocamento salvo (create/update). */
-function formatShiftSaved(heading, contractId, data) {
+function formatShiftSaved(heading, owner, data) {
   const s = isObjectPayload(data) ? data : {};
-  return [`**✅ ${heading}**`, '', `**Contrato:** #${contractId}`, formatShiftItem(s).trimEnd()].join('\n');
+  return [`**✅ ${heading}**`, '', ownerLine(owner), formatShiftItem(s).trimEnd()].join('\n');
 }
 
 async function execute(args, ctx) {
-  const contractId = requirePositiveIdField(args, 'contract_id');
+  const owner = resolveContractOwner(args);
   const missing = missingFields(args, ['name', 'value', 'qtd_per_period']);
   const body = bodyOrThrow(missing.length > 0
     ? { error: `Campos obrigatórios ausentes: ${missing.join(', ')}.` }
     : pickFields(args, SHIFT_RULES));
-  return runContractRequest(() => ctx.api.createContractShift(contractId, body), {
-    title: `Erro ao cadastrar deslocamento no contrato #${contractId}`,
-    contractId, specific: SHIFT_422, permissionHint: CREATE_PERMISSION_HINT,
-    onSuccess: (response) => textResponse(formatShiftSaved(`Deslocamento #${response.data?.id ?? '—'} cadastrado`, contractId, response.data))
+  return runContractRequest(() => ctx.api.createContractShift(owner.ownerId, body, ...ownerArgs(owner)), {
+    title: `Erro ao cadastrar deslocamento no ${owner.label}`,
+    ...ownerScope(owner), specific: SHIFT_422, permissionHint: CREATE_PERMISSION_HINT,
+    onSuccess: (response) => textResponse(formatShiftSaved(`Deslocamento #${response.data?.id ?? '—'} cadastrado`, owner, response.data))
   });
 }
 

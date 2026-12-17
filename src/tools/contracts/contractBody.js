@@ -1,7 +1,8 @@
 /**
  * Corpo das escritas de contrato (spec 2026-11-25-contratos-horas-...; Crédito: spec
  * 2026-12-01-contratos-credito-escrita-pendencias-faturamento-automatico; Livre e Por atendimento:
- * spec 2026-12-14-contratos-livre-por-atendimento-escrita). Compartilhado a API ainda recusa.
+ * spec 2026-12-14-contratos-livre-por-atendimento-escrita; Compartilhado/grupo: spec
+ * 2026-12-17-contratos-compartilhado-escrita-grupo-e-subcontratos, secao no fim do arquivo).
  *
  * - `pickFields(src, rules)`: allow-list + validacao de forma/enum por regra
  *   declarativa. Chave fora das regras nunca vai no body (a API responde 400
@@ -272,7 +273,7 @@ function contractBodySchemaProps() {
   return {
     name: { type: 'string', description: 'Nome do contrato (até 255 caracteres).' },
     client_id: { type: 'number', description: 'ID do cliente (search_client). Precisa estar ativo e no grupo técnico do agente.' },
-    contract_type_id: { type: 'number', description: 'ID do tipo de contrato (list_contract_types) de modalidade Livre, Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API). Compartilhado não: use o portal.' },
+    contract_type_id: { type: 'number', description: 'ID do tipo de contrato (list_contract_types) de modalidade Livre, Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API). Tipo Compartilhado: envie também subcontracts (cria um grupo de contrato).' },
     contract_duration: { type: ['number', 'null'], description: 'Vigência em meses (1 a 120). null = indeterminada (aí rider.duration é obrigatório).' },
     automatic_renewal: { type: 'boolean', description: 'Renovação automática. Horas cumulativas e Por atendimento não têm renovação automática: true dá erro (false é aceito).' },
     billing_in_batch: { type: 'boolean', description: 'Faturamento em lote.' },
@@ -307,6 +308,230 @@ function contractBodySchemaProps() {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Grupo de contrato (Compartilhado) — spec 2026-12-17-contratos-compartilhado-escrita-grupo-e-subcontratos.
+// Franquia (`value`), adicional mensal (`tax`) e desconto ficam no grupo e sao espelhados nos
+// subcontratos; so os valores-hora sao por subcontrato (`subcontracts[]`, enviado como `contracts`).
+// Os campos de outras modalidades a API IGNORA em silencio no grupo: o MCP recusa localmente (D6).
+// ---------------------------------------------------------------------------
+
+/** Dica comum: onde ficam os valores-hora no grupo. */
+const GROUP_HOUR_VALUES_HINT = 'no grupo, valores-hora vão em `subcontracts[]`, por subcontrato (internal_value, external_value, remote_value)';
+
+/** Campos de outras modalidades que a API ignoraria no aditivo de grupo. */
+const GROUP_FOREIGN_RIDER_FIELDS = [
+  'items', 'qtd_hours', 'surplus_hour_value', 'accumulation_cycle',
+  'max_equipments', 'additional_equipment_value', 'qtd_tickets', 'surplus_ticket_value'
+];
+const HOUR_VALUE_FIELDS = ['internal_value', 'external_value', 'remote_value'];
+
+/** Regras do aditivo de grupo (POST riders; `start_date`/`contract_duration` ficam no slice, por tipo). */
+const GROUP_RIDER_RULES = {
+  duration: CONTRACT_RIDER_RULES.duration,
+  period: CONTRACT_RIDER_RULES.period,
+  closing_period: CONTRACT_RIDER_RULES.closing_period,
+  due_day: CONTRACT_RIDER_RULES.due_day,
+  value: MONEY,
+  tax: MONEY,
+  discount_value: MONEY,
+  description: CONTRACT_RIDER_RULES.description
+};
+
+/** Regras do aditivo 1.0 do grupo (create/full): billing so 1 (postecipada) em Compartilhado. */
+const GROUP_CONTRACT_RIDER_RULES = {
+  start_date: { type: 'date' },
+  ...GROUP_RIDER_RULES,
+  billing: { type: 'enum', values: [1] }
+};
+
+/** Campos de topo do grupo (POST /contract-groups e PUT /full): sem `permit_appointments_readjustment`. */
+const GROUP_RULES = Object.fromEntries(Object.entries(CONTRACT_RULES).filter(([field]) => field !== 'permit_appointments_readjustment'));
+
+/** "`rider.a`, `rider.b`" */
+function fieldList(fields, prefix) {
+  return fields.map(f => `\`${prefix}${f}\``).join(', ');
+}
+
+/**
+ * Recusa local dos campos que a API ignoraria no grupo (D6). `src` = args ou `args.rider`.
+ * @returns {{error: string}|null}
+ */
+function rejectGroupForeignFields(src, { prefix = '', hourValuesAtRoot = true } = {}) {
+  const source = src && typeof src === 'object' ? src : {};
+  const hourValues = hourValuesAtRoot ? HOUR_VALUE_FIELDS.filter(f => source[f] !== undefined) : [];
+  if (hourValues.length > 0) {
+    return { error: `${fieldList(hourValues, prefix)} não vale no grupo de contrato: ${GROUP_HOUR_VALUES_HINT}.` };
+  }
+  const foreign = GROUP_FOREIGN_RIDER_FIELDS.filter(f => source[f] !== undefined);
+  if (foreign.length > 0) {
+    return {
+      error: `${fieldList(foreign, prefix)} não vale no grupo de contrato (Compartilhado): a API ignoraria. ` +
+        `No grupo, o aditivo tem value (crédito mensal), tax (valor adicional mensal), discount_value (R$) e description; ${GROUP_HOUR_VALUES_HINT}.`
+    };
+  }
+  return null;
+}
+
+const SUBCONTRACT_VALUE_RULES = { internal_value: MONEY, external_value: MONEY, remote_value: MONEY };
+const SUBCONTRACT_NAME_RULE = { type: 'string', nonBlank: true, trim: true, maxLength: 255 };
+
+/**
+ * Modos de `subcontracts[]` (o que cada rota aceita):
+ * - rider-create: `{id, valores-hora?}` (POST riders; sem id = recusa, dica create_contract_subcontract)
+ * - rider-update: `{id, name?, valores-hora?}` (PUT riders; sem `deleted`, sem item novo — D3)
+ * - group-create: `{name, allow_appointment?, 3 valores-hora}` (POST /contract-groups; sem id)
+ * - group-full: com id edita (`name?`, `allow_appointment?`, valores-hora?); sem id cria (name + 3 valores-hora)
+ * - readjust: `{id, valores-hora?}`
+ */
+const SUBCONTRACT_MODES = {
+  'rider-create': { id: 'required', rules: SUBCONTRACT_VALUE_RULES },
+  'rider-update': { id: 'required', rules: { name: SUBCONTRACT_NAME_RULE, ...SUBCONTRACT_VALUE_RULES } },
+  'group-create': { id: 'forbidden', rules: { name: SUBCONTRACT_NAME_RULE, allow_appointment: { type: 'bool' }, ...SUBCONTRACT_VALUE_RULES } },
+  'group-full': { id: 'optional', rules: { name: SUBCONTRACT_NAME_RULE, allow_appointment: { type: 'bool' }, ...SUBCONTRACT_VALUE_RULES } },
+  readjust: { id: 'required', rules: SUBCONTRACT_VALUE_RULES }
+};
+
+const NEW_SUBCONTRACT_REQUIRED = ['name', ...HOUR_VALUE_FIELDS];
+
+const MISSING_ID_HINTS = {
+  'rider-create': 'para incluir subcontrato, use `create_contract_subcontract`; aqui cada item precisa do `id` de um subcontrato do grupo (get_contract_group)',
+  'rider-update': 'para incluir subcontrato, use `create_contract_subcontract`; aqui cada item precisa do `id` de um subcontrato do grupo (get_contract_group)',
+  readjust: 'cada item precisa do `id` de um subcontrato ativo do grupo (get_contract_group)'
+};
+
+/** Chave fora das regras do modo: dica do lugar certo. */
+function unknownSubcontractKey(key, mode, label) {
+  if (key === 'deleted') return `\`${label}.deleted\` não é aceito: para remover um subcontrato, use \`delete_contract_subcontract\` (cancela com a data de hoje).`;
+  if (key === 'allow_appointment') return `\`${label}.allow_appointment\` não é aceito aqui: Permitir apontar muda com \`update_contract_subcontract\`.`;
+  if (key === 'name') return `\`${label}.name\` não é aceito aqui: o nome do subcontrato muda com \`update_contract_rider\` (contract_group_id + subcontracts).`;
+  if (key === 'id' && mode === 'group-create') return `\`${label}.id\` não é aceito na criação do grupo: todos os subcontratos são novos.`;
+  return `\`${label}.${key}\` não é aceito em subcontracts.`;
+}
+
+function checkSubcontractId(raw, mode, label) {
+  const { id } = SUBCONTRACT_MODES[mode];
+  if (raw.id === undefined || raw.id === null) {
+    return id === 'required' ? { error: `\`${label}\` sem \`id\`: ${MISSING_ID_HINTS[mode]}.` } : { value: undefined };
+  }
+  if (id === 'forbidden') return { error: unknownSubcontractKey('id', mode, label) };
+  return checkValue(raw.id, { type: 'int', min: 1 }, `${label}.id`);
+}
+
+function buildSubcontract(raw, mode, label) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: `\`${label}\` deve ser um objeto.` };
+  const { rules } = SUBCONTRACT_MODES[mode];
+  const unknown = Object.keys(raw).find(k => k !== 'id' && !(k in rules));
+  if (unknown) return { error: unknownSubcontractKey(unknown, mode, label) };
+  const id = checkSubcontractId(raw, mode, label);
+  if (id.error) return id;
+  const isNew = id.value === undefined;
+  if (isNew && (mode === 'group-create' || mode === 'group-full')) {
+    const missing = missingFields(raw, NEW_SUBCONTRACT_REQUIRED, `${label}.`);
+    if (missing.length > 0) return { error: `Subcontrato novo exige nome e os 3 valores-hora; faltam: ${missing.join(', ')}.` };
+  }
+  const picked = pickFields(raw, rules, `${label}.`);
+  if (picked.error) return picked;
+  return { body: isNew ? picked.body : { id: id.value, ...picked.body } };
+}
+
+/**
+ * `subcontracts[]` validado no formato da API (`contracts`). Recusa id repetido.
+ * @param {*} raw
+ * @param {'rider-create'|'rider-update'|'group-create'|'group-full'|'readjust'} mode
+ * @param {string} [label] - prefixo das mensagens
+ * @returns {{body: object[]}|{error: string}}
+ */
+function buildSubcontracts(raw, mode, label = 'subcontracts') {
+  if (!Array.isArray(raw)) return { error: `\`${label}\` deve ser uma lista de subcontratos.` };
+  if (raw.length === 0 && (mode === 'group-create' || mode === 'group-full')) {
+    return { error: `\`${label}\` precisa de ao menos 1 subcontrato (nome e os 3 valores-hora).` };
+  }
+  const body = [];
+  const seen = new Set();
+  for (const [index, item] of raw.entries()) {
+    const r = buildSubcontract(item, mode, `${label}[${index}]`);
+    if (r.error) return r;
+    if (r.body.id !== undefined) {
+      if (seen.has(r.body.id)) return { error: `O subcontrato #${r.body.id} aparece mais de uma vez em \`${label}\`.` };
+      seen.add(r.body.id);
+    }
+    body.push(r.body);
+  }
+  return { body };
+}
+
+function buildGroupRider(rawRider, mode) {
+  if (rawRider === undefined) return mode === 'create' ? { error: '`rider` é obrigatório (aditivo 1.0 do grupo).' } : {};
+  if (!rawRider || typeof rawRider !== 'object' || Array.isArray(rawRider)) {
+    return { error: '`rider` deve ser um objeto com os campos do aditivo 1.0 do grupo.' };
+  }
+  const foreign = rejectGroupForeignFields(rawRider, { prefix: 'rider.' });
+  if (foreign) return foreign;
+  if (mode === 'create') {
+    const missing = missingFields(rawRider, [...CREATE_RIDER_REQUIRED, 'value'], 'rider.');
+    if (missing.length > 0) return { error: `Campos obrigatórios do aditivo ausentes: ${missing.join(', ')}.` };
+  }
+  const picked = pickFields(rawRider, GROUP_CONTRACT_RIDER_RULES, 'rider.');
+  return picked.error ? picked : { rider: picked.body };
+}
+
+/**
+ * Corpo de create_contract (com `subcontracts`, mode 'create') e update_contract_full com
+ * `contract_group_id` (mode 'full'). `subcontracts` vira `contracts`.
+ * @returns {{body: object}|{error: string}}
+ */
+/** Recusas e obrigatorios de topo do corpo de grupo; `null` quando ok. */
+function groupBodyPrecheck(args, mode) {
+  if (args.permit_appointments_readjustment !== undefined) {
+    return { error: '`permit_appointments_readjustment` não vale no grupo de contrato (só em Livre e SaaS/Produto).' };
+  }
+  const missing = mode === 'create' ? missingFields(args, CREATE_REQUIRED) : [];
+  return missing.length > 0 ? { error: `Campos obrigatórios ausentes: ${missing.join(', ')}.` } : null;
+}
+
+function buildContractGroupBody(args, { mode }) {
+  const precheck = groupBodyPrecheck(args, mode);
+  if (precheck) return precheck;
+  const top = pickFields(args, GROUP_RULES);
+  if (top.error) return top;
+  const riderResult = buildGroupRider(args.rider === null ? undefined : args.rider, mode);
+  if (riderResult.error) return riderResult;
+  const body = { ...top.body };
+  if (riderResult.rider !== undefined) body.rider = riderResult.rider;
+  if (args.subcontracts !== undefined) {
+    const subs = buildSubcontracts(args.subcontracts, mode === 'create' ? 'group-create' : 'group-full');
+    if (subs.error) return subs;
+    body.contracts = subs.body;
+  }
+  if (mode === 'create' && isBlank(body.contract_duration) && isBlank(body.rider?.duration)) {
+    return { error: 'Informe `contract_duration` (vigência em meses, 1 a 120) ou, para vigência indeterminada (`contract_duration: null`), `rider.duration` (ciclo de reajuste).' };
+  }
+  if (mode === 'full' && Object.keys(body).length === 0) {
+    return { error: 'Nenhum campo para alterar. Informe ao menos um campo do grupo, do `rider` ou `subcontracts`.' };
+  }
+  return { body };
+}
+
+/** Schema de `subcontracts` (itens) por modo. */
+function subcontractsSchema(description, mode) {
+  const valueProps = {
+    internal_value: { type: 'number', description: 'Valor da hora interna (≥ 0).' },
+    external_value: { type: 'number', description: 'Valor da hora externa (≥ 0).' },
+    remote_value: { type: 'number', description: 'Valor da hora remota (≥ 0).' }
+  };
+  const idProp = { id: { type: 'number', description: 'ID do subcontrato (get_contract_group, lista de subcontratos).' } };
+  const nameProp = { name: { type: 'string', description: 'Nome do subcontrato (até 255 caracteres, sem repetir no grupo).' } };
+  const allowProp = { allow_appointment: { type: 'boolean', description: 'Permitir apontar neste subcontrato (padrão true).' } };
+  const byMode = {
+    'rider-create': { properties: { ...idProp, ...valueProps }, required: ['id'] },
+    'rider-update': { properties: { ...idProp, ...nameProp, ...valueProps }, required: ['id'] },
+    'group-create': { properties: { ...nameProp, ...allowProp, ...valueProps }, required: ['name', ...HOUR_VALUE_FIELDS] },
+    'group-full': { properties: { ...idProp, ...nameProp, ...allowProp, ...valueProps } },
+    readjust: { properties: { ...idProp, ...valueProps }, required: ['id'] }
+  };
+  return { type: 'array', description, items: { type: 'object', ...byMode[mode] } };
+}
+
 module.exports = {
   PERIODS,
   CONTRACT_RULES,
@@ -319,5 +544,14 @@ module.exports = {
   missingFields,
   buildContractBody,
   contractBodySchemaProps,
-  modalityRiderSchemaProps
+  modalityRiderSchemaProps,
+  GROUP_HOUR_VALUES_HINT,
+  GROUP_RIDER_RULES,
+  GROUP_CONTRACT_RIDER_RULES,
+  GROUP_FOREIGN_RIDER_FIELDS,
+  HOUR_VALUE_FIELDS,
+  rejectGroupForeignFields,
+  buildSubcontracts,
+  buildContractGroupBody,
+  subcontractsSchema
 };

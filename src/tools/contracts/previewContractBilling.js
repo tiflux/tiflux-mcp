@@ -6,13 +6,15 @@
  * Corpo opcional: due_day (1..28), automatic_billing, billing_days_before (0..28).
  * Resposta: affected_cycles[] + contadores de ciclos cuja data de vencimento ou
  * de faturamento cairia no passado. Inativo ou membro de grupo → 404.
+ * Grupo de contrato (`contract_group_id`): POST /contract-groups/{id}/billing-preview, mesma resposta
+ * (spec 2026-12-17-contratos-compartilhado-escrita-grupo-e-subcontratos).
  */
 
 const { textResponse } = require('../_shared/response');
 const { withValidationResponse } = require('../_shared/errors');
 const { listVerbosity, renderUnpagedList } = require('../_shared/format');
-const { requirePositiveIdField, isObjectPayload } = require('../_shared/contractShared');
-const { runContractRequest, bodyOrThrow } = require('../_shared/contractWriteErrors');
+const { isObjectPayload, resolveContractOwner, contractOwnerSchemaProps } = require('../_shared/contractShared');
+const { runContractRequest, bodyOrThrow, ownerScope } = require('../_shared/contractWriteErrors');
 const { pickFields } = require('./contractBody');
 const { listTail } = require('./riderFormat');
 
@@ -30,16 +32,16 @@ const PREVIEW_RULES = {
 
 const schema = {
   name: 'preview_contract_billing',
-  description: 'Prévia, SEM GRAVAR nada, do impacto nas parcelas de um contrato Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API) ao mudar o dia de vencimento (due_day) e/ou o faturamento automático (automatic_billing, billing_days_before). Lista os ciclos afetados (vencimento atual → novo, nova data de faturamento) e destaca os que ficariam com vencimento ou faturamento no PASSADO. Rode antes de update_contract com rider.due_day, automatic_billing ou billing_days_before. Sem nenhum campo, a prévia usa a configuração atual. Contrato inativo ou membro de grupo responde "não encontrado". Compartilhado (grupo de contrato): use o portal. Requer "Gerenciar contratos" + Licença Tickets.',
+  description: 'Prévia, SEM GRAVAR nada, do impacto nas parcelas de um contrato Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API) ao mudar o dia de vencimento (due_day) e/ou o faturamento automático (automatic_billing, billing_days_before). Lista os ciclos afetados (vencimento atual → novo, nova data de faturamento) e destaca os que ficariam com vencimento ou faturamento no PASSADO. Rode antes de update_contract com rider.due_day, automatic_billing ou billing_days_before. Sem nenhum campo, a prévia usa a configuração atual. Contrato inativo ou membro de grupo responde "não encontrado". Grupo de contrato (Compartilhado, linha "· grupo" de list_contracts): informe contract_group_id em vez de contract_id (rode antes de update_contract com contract_group_id). Requer "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
-      contract_id: { type: 'number', description: 'ID do contrato (list_contracts). Inteiro positivo, obrigatório.' },
+      ...contractOwnerSchemaProps(),
       due_day: { type: 'number', description: 'Novo dia de vencimento (1 a 28).' },
       automatic_billing: { type: 'boolean', description: 'Faturamento automático ligado/desligado.' },
       billing_days_before: { type: ['number', 'null'], description: 'Faturar quantos dias antes do vencimento (0 a 28).' }
     },
-    required: ['contract_id']
+    required: []
   }
 };
 
@@ -61,14 +63,14 @@ function formatCycle(c, verbosity) {
     ` · faturamento ${c.new_billing_payment_date || '—'}${warn}\n`;
 }
 
-function formatPreview(data, contractId, ctx) {
+function formatPreview(data, ownerLabel, ctx) {
   const d = isObjectPayload(data) ? data : {};
   const cycles = Array.isArray(d.affected_cycles) ? d.affected_cycles : [];
   const { verbosity, notice } = listVerbosity(ctx, cycles.length);
   const dueInPast = d.cycles_with_due_date_in_past ?? cycles.filter(c => c.will_due_date_be_in_past).length;
   const billingInPast = d.cycles_with_billing_payment_date_in_past ?? cycles.filter(c => c.will_billing_payment_date_be_in_past).length;
   const header = [
-    `## Prévia de faturamento — contrato #${contractId} (nada foi gravado)`,
+    `## Prévia de faturamento — ${ownerLabel} (nada foi gravado)`,
     '',
     `**Ciclos com vencimento no passado:** ${dueInPast}`,
     `**Ciclos com faturamento no passado:** ${billingInPast}`,
@@ -89,14 +91,17 @@ function formatPreview(data, contractId, ctx) {
 }
 
 async function execute(args, ctx) {
-  const contractId = requirePositiveIdField(args, 'contract_id');
+  const owner = resolveContractOwner(args);
   const body = bodyOrThrow(pickFields(args, PREVIEW_RULES));
-  return runContractRequest(() => ctx.api.previewContractBilling(contractId, body), {
-    title: `Erro na prévia de faturamento do contrato #${contractId}`,
-    contractId,
+  const call = owner.isGroup
+    ? () => ctx.api.previewContractGroupBilling(owner.ownerId, body)
+    : () => ctx.api.previewContractBilling(owner.ownerId, body);
+  return runContractRequest(call, {
+    title: `Erro na prévia de faturamento do ${owner.label}`,
+    ...ownerScope(owner),
     write: false, // simulacao: timeout pode ser repetido sem risco
     permissionHint: PREVIEW_PERMISSION_HINT,
-    onSuccess: (response) => textResponse(formatPreview(response.data, contractId, ctx))
+    onSuccess: (response) => textResponse(formatPreview(response.data, owner.label, ctx))
   });
 }
 

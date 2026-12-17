@@ -24,9 +24,14 @@
  * Livre e Por atendimento (spec 2026-12-14-contratos-livre-por-atendimento-escrita): a view da
  * modalidade (`:free` / `:per_ticket`) sempre traz `max_equipments` / `qtd_tickets`; a PRESENCA
  * da chave identifica o aditivo, avaliada antes do ramo Horas. Rotulos iguais aos do get_contract.
+ *
+ * Grupo de contrato (spec 2026-12-17-contratos-compartilhado-escrita-grupo-e-subcontratos): a view `:group`
+ * traz `contract_group_id` (listagem) e o detalhe traz `contracts[]` (subcontratos com os valores-hora). O
+ * ramo de grupo vem ANTES dos demais: credito mensal, adicional mensal e desconto do grupo (espelhados nos
+ * subcontratos) e a tabela de subcontratos com teto proprio ("+N subcontratos nao exibidos").
  */
 
-const { currencyBRL, money, truncate, dateTime, footer } = require('../_shared/format');
+const { currencyBRL, money, truncate, dateTime, footer, appendWithinBudget } = require('../_shared/format');
 const { escapeCell } = require('../_shared/markdown');
 const { periodLabel, billingLabel } = require('../_shared/contractModality');
 const { discountCell } = require('../_shared/contractShared');
@@ -98,6 +103,32 @@ function isPerTicketRider(r) {
   return !!r && typeof r === 'object' && 'qtd_tickets' in r;
 }
 
+/** Aditivo de grupo de contrato: view `:group` (traz `contract_group_id`) ou detalhe com `contracts[]`. */
+function isGroupRider(r) {
+  if (!r || typeof r !== 'object') return false;
+  return Array.isArray(r.contracts) || (r.contract_group_id !== null && r.contract_group_id !== undefined);
+}
+
+// Teto da tabela de subcontratos: cabe em RESPONSE_ITEM_BUDGET (40k) com o cabecalho do aditivo (~1,2k).
+const SUBCONTRACTS_BUDGET = 35000;
+
+function subcontractRow(c) {
+  const allow = c.allow_appointment === false ? 'Não' : 'Sim';
+  return `| #${c.id ?? '—'} | ${escapeCell(c.name || '—')} | ${allow} | ${currencyBRL(c.internal_value)} | ` +
+    `${currencyBRL(c.external_value)} | ${currencyBRL(c.remote_value)} |\n`;
+}
+
+/** Tabela de subcontratos do aditivo de grupo (nome, Permitir apontar, 3 valores-hora), com teto. */
+function formatSubcontractsTable(list) {
+  const items = Array.isArray(list) ? list : [];
+  if (items.length === 0) return '**Subcontratos:** nenhum';
+  const rows = items.map(subcontractRow);
+  const fit = appendWithinBudget(rows, { maxChars: SUBCONTRACTS_BUDGET });
+  const notice = fit.truncated ? `\n_+${items.length - fit.shown} subcontratos não exibidos._` : '';
+  return (`**Subcontratos (${items.length})**\n\n| ID | Nome | Permitir apontar | Hora interna | Hora externa | Hora remota |\n` +
+    `|---|---|---|---|---|---|\n${rows.slice(0, fit.shown).join('')}${notice}`).trimEnd();
+}
+
 /** Valor cru de quantidade (inteiro) ou "—". */
 function qty(value) {
   return value === null || value === undefined ? '—' : String(value);
@@ -110,6 +141,10 @@ function itemsCount(r) {
 
 /** Trecho compacto da modalidade: N itens (SaaS/Produto), valores-hora (Credito) ou horas por ciclo (Horas). */
 function compactModalityPart(r) {
+  if (isGroupRider(r)) {
+    const subs = Array.isArray(r.contracts) ? ` · ${r.contracts.length} subcontrato(s)` : '';
+    return `adic. ${money(r.tax, 'compact')}${subs}`;
+  }
   if (isItemsRider(r)) return itemsCount(r);
   if (isFreeRider(r)) return `${qty(r.max_equipments)} equip.`;
   if (isPerTicketRider(r)) return `${qty(r.qtd_tickets)} atend.`;
@@ -162,6 +197,9 @@ function formatRiderListItem(r, verbosity) {
 /** Linha de valores da listagem (rich), por modalidade. */
 function listValuesLine(r) {
   const discount = `desconto ${discountCell(r.discount_type, r.discount_value)}`;
+  if (isGroupRider(r)) {
+    return `  Crédito mensal ${currencyBRL(r.value)} · ${discount} · valor adicional mensal ${currencyBRL(r.tax)} · vencimento dia ${r.due_day ?? '—'}`;
+  }
   if (isItemsRider(r)) {
     return `  Valor ${currencyBRL(r.value)} (soma dos itens) · ${discount} · ${itemsCount(r)} · vencimento dia ${r.due_day ?? '—'}`;
   }
@@ -232,17 +270,20 @@ function riderMetaLines(r) {
   return lines;
 }
 
-function riderTitle(r, contractId) {
-  const suffix = contractId ? ` — contrato #${contractId}` : '';
+function riderTitle(r, contractId, groupId) {
+  let suffix = contractId ? ` — contrato #${contractId}` : '';
+  if (groupId) suffix = ` — grupo de contrato #${groupId}`;
   return `Aditivo ${riderLabel(r)} (#${r.id ?? '—'})${suffix}`;
 }
 
 /** Detalhe completo de um aditivo (Markdown). `heading` substitui o titulo padrao. */
-function formatRiderDetail(r, { verbosity, heading, contractId } = {}) {
-  const title = heading || riderTitle(r, contractId);
+function formatRiderDetail(r, { verbosity, heading, contractId, groupId } = {}) {
+  const title = heading || riderTitle(r, contractId, groupId);
   if (verbosity === 'compact') {
     const editable = r.editable === true ? ' · editável' : '';
-    return `${title}\n${riderPeriod(r)} · ${money(r.value, 'compact')} · ${compactModalityPart(r)} · venc. dia ${r.due_day ?? '—'}${editable}`;
+    // Subcontratos (valores-hora) tambem no compact: e dado analitico, o assistente le sempre o compact.
+    const subs = Array.isArray(r.contracts) ? `\n${formatSubcontractsTable(r.contracts)}` : '';
+    return `${title}\n${riderPeriod(r)} · ${money(r.value, 'compact')} · ${compactModalityPart(r)} · venc. dia ${r.due_day ?? '—'}${editable}${subs}`;
   }
   return [
     `## ${title}`,
@@ -256,7 +297,8 @@ function formatRiderDetail(r, { verbosity, heading, contractId } = {}) {
     `**Cobrança:** ${billingLabel(r.billing_name)}`,
     `**Ciclo de reajuste:** ${monthsLabel(r.duration)}`,
     ...riderStatusLines(r),
-    ...riderMetaLines(r)
+    ...riderMetaLines(r),
+    ...(Array.isArray(r.contracts) ? ['', formatSubcontractsTable(r.contracts)] : [])
   ].join('\n');
 }
 
@@ -266,6 +308,12 @@ function formatRiderDetail(r, { verbosity, heading, contractId } = {}) {
  */
 function valueAndModalityLines(r) {
   const discount = `**Desconto:** ${discountCell(r.discount_type, r.discount_value)}`;
+  if (isGroupRider(r)) {
+    return [
+      `**Crédito mensal:** ${currencyBRL(r.value)}`, discount, `**Valor adicional mensal:** ${currencyBRL(r.tax)}`,
+      '_Crédito mensal, valor adicional e desconto são do grupo e valem para todos os subcontratos; o valor da hora é por subcontrato._'
+    ];
+  }
   if (isItemsRider(r)) {
     const block = formatRiderItemsBlock(r.items).trimEnd() || '**Itens:** nenhum';
     return [block, `**Valor mensal:** ${currencyBRL(r.value)} (soma dos itens)`, discount];
@@ -307,6 +355,9 @@ module.exports = {
   isItemsRider,
   isFreeRider,
   isPerTicketRider,
+  isGroupRider,
+  formatSubcontractsTable,
+  SUBCONTRACTS_BUDGET,
   formatRiderListItem,
   formatRiderDetail
 };

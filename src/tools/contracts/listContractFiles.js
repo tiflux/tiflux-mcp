@@ -12,21 +12,21 @@ const { withValidationResponse } = require('../_shared/errors');
 const { listVerbosity, renderUnpagedList } = require('../_shared/format');
 const { escapeCell } = require('../_shared/markdown');
 const { fileMeta, cleanUrl } = require('../_shared/fileMeta');
-const { requirePositiveIdField } = require('../_shared/contractShared');
-const { runContractRequest } = require('../_shared/contractWriteErrors');
+const { resolveContractOwner, ownerArgs, contractOwnerSchemaProps } = require('../_shared/contractShared');
+const { runContractRequest, ownerScope } = require('../_shared/contractWriteErrors');
 const { listTail } = require('./riderFormat');
 
 const URL_VALIDITY_NOTE = '_Links assinados, válidos por 72 h — consulte de novo para obter um link novo._';
 
 const schema = {
   name: 'list_contract_files',
-  description: 'Listar os arquivos anexados a um contrato Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API), na ordem de upload: ID, nome, tipo, tamanho e link assinado para download (válido por 72 h; no modo compacto o link é omitido — use get_contract_file). Use o ID (#) em get_contract_file e delete_contract_file. Envio de arquivo novo não é suportado pelo MCP (use o portal). Compartilhado (grupo de contrato): use o portal. Contrato inativo ou membro de grupo responde "não encontrado". Requer "Visualizar contratos" ou "Gerenciar contratos" + Licença Tickets.',
+  description: 'Listar os arquivos anexados a um contrato Livre, de Crédito, Horas, Horas cumulativas, SaaS/Produto ou Por atendimento (Por ticket na API), na ordem de upload: ID, nome, tipo, tamanho e link assinado para download (válido por 72 h; no modo compacto o link é omitido — use get_contract_file). Use o ID (#) em get_contract_file e delete_contract_file. Envio de arquivo novo não é suportado pelo MCP (use o portal). Grupo de contrato (Compartilhado, linha "· grupo" de list_contracts): informe contract_group_id em vez de contract_id. Contrato inativo ou membro de grupo responde "não encontrado". Requer "Visualizar contratos" ou "Gerenciar contratos" + Licença Tickets.',
   inputSchema: {
     type: 'object',
     properties: {
-      contract_id: { type: 'number', description: 'ID do contrato (list_contracts). Inteiro positivo, obrigatório.' }
+      ...contractOwnerSchemaProps()
     },
-    required: ['contract_id']
+    required: []
   }
 };
 
@@ -40,19 +40,19 @@ function formatFileItem(f, verbosity) {
 }
 
 async function execute(args, ctx) {
-  const contractId = requirePositiveIdField(args, 'contract_id');
-  return runContractRequest(() => ctx.api.listContractFiles(contractId), {
-    title: `Erro ao listar arquivos do contrato #${contractId}`,
-    contractId, write: false,
+  const owner = resolveContractOwner(args);
+  return runContractRequest(() => ctx.api.listContractFiles(owner.ownerId, ...ownerArgs(owner)), {
+    title: `Erro ao listar arquivos do ${owner.label}`,
+    ...ownerScope(owner), write: false,
     onSuccess: (response) => {
       const items = Array.isArray(response.data) ? response.data : [];
       const { verbosity, notice } = listVerbosity(ctx, items.length);
       const note = verbosity === 'compact' ? '_Links omitidos no modo compacto — use `get_contract_file` para o link (válido por 72 h)._' : URL_VALIDITY_NOTE;
       const text = renderUnpagedList({
-        title: `Arquivos do contrato #${contractId}`,
+        title: `Arquivos do ${owner.label}`,
         items,
         renderItem: (f) => formatFileItem(f, verbosity),
-        emptyMessage: `**Nenhum arquivo anexado ao contrato #${contractId}.**`,
+        emptyMessage: `**Nenhum arquivo anexado ao ${owner.label}.**`,
         noun: 'arquivos',
         tail: listTail(notice, verbosity, note)
       });
