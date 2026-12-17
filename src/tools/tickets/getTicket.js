@@ -18,6 +18,7 @@ const { htmlToMarkdown } = require('../_shared/htmlToMarkdown');
 const { LAST_ANSWER_TYPE_LABELS } = require('../_shared/ticketLabels');
 const { signedUrlExpiry } = require('../_shared/signedUrl');
 const { originLabel } = require('../_shared/chatFields');
+const { oneLine } = require('../_shared/markdown');
 const { appointmentTypeWithCloseRule } = require('../_shared/deskLabels');
 
 // Teto da descricao no rich (H17): descricoes longas estouravam a resposta sem aviso.
@@ -111,7 +112,7 @@ function richDescription(ticket, now = Date.now()) {
 
 const schema = {
   name: 'get_ticket',
-  description: 'Buscar um ticket específico no TiFlux pelo número. Retorna informações completas incluindo: hierarquia (ticket pai e tickets filhos/desdobramentos), solicitante e criador (Solicitante é para quem o ticket foi aberto. "Criado por" é o usuário que o registrou, com o nome (usuário removido ou sem nome sai "ID n": não procure o nome em outra tool), e o canal vem em "via", ex.: "Criado por: Ana (via Whatsapp)"; para "quem abriu o ticket?" responda com Criado por), "Chats vinculados" (ID de cada chat ligado ao ticket, com canal, data/hora e "arquivado"; siga com get_chat para ler a conversa; sem essa linha, o usuário da chave não tem permissão de chats: não conclua que o ticket não tem chat; "nenhum" = sem chat vinculado), resumo de checklists (com aviso se bloqueiam o fechamento), status (ID e nome), prioridade (ID e nome), mesa (ID e nome), estágio (ID, nome e emoji indicator), catálogo de serviços (item ID/nome, área e catálogo), responsável (ID, nome e email), cliente (ID, nome e status), seguidores, horas trabalhadas, SLA (status detalhado, incluindo "Fechado em" com data/hora de fechamento em horário de Brasília e "SLA de solução: cumprido/não cumprido" quando o ticket está fechado (cumprido = dentro do prazo); em ticket aberto, "SLA de atendimento"/"SLA de resolução" mostram o estado atual — no prazo ou estourado), equipamento vinculado, feedback/avaliação, URLs (interna e externa) campos personalizados opcionais e, em tickets antigos, os \"Campos do catálogo (formato antigo)\". A descrição sai em Markdown (sem HTML), cortada em 8.000 caracteres com aviso e a URL interna; link de imagem ou anexo com validade vencida (ex.: arquivos do chat de origem) sai marcado "(link vencido em DD/MM/AAAA HH:MM)", com aviso no fim da descrição: não tente outro link, oriente abrir o ticket no TiFlux; \"Última resposta\" sai como atendente/cliente. Datas e horas (criação, atualização, expirações de SLA e fechamento) em horário de Brasília (no compact, ISO com offset -03:00). No compact, os prazos saem rotulados: "Resolução vence" e "Atendimento vence" (com no prazo/estourado), "Prazo do estágio" e "SLA pausado". "Protocolo" não existe na API: o número que o cliente chama de protocolo costuma ser o número do ticket (use aqui) ou o ID de um chat (tente get_chat); se não achar, busque com list_tickets search.',
+  description: 'Buscar um ticket específico no TiFlux pelo número. Retorna informações completas incluindo: hierarquia (ticket pai e tickets filhos/desdobramentos), solicitante e criador (Solicitante é para quem o ticket foi aberto. "Criado por" é o usuário que o registrou, com o nome (usuário removido ou sem nome sai "ID n": não procure o nome em outra tool), e o canal vem em "via", ex.: "Criado por: Ana (via Whatsapp)"; para "quem abriu o ticket?" responda com Criado por; "sem usuário" = ticket criado automaticamente pelo canal (e-mail, Agente de IA, atividade recorrente): responda com o canal, ex.: "Criado por: sem usuário (via AI Agent)"), "Chats vinculados" (ID de cada chat ligado ao ticket, com canal, data/hora e "arquivado"; siga com get_chat para ler a conversa; sem essa linha, o usuário da chave não tem permissão de chats: não conclua que o ticket não tem chat; "nenhum" = sem chat vinculado), resumo de checklists (com aviso se bloqueiam o fechamento), status (ID e nome), prioridade (ID e nome), mesa (ID e nome), estágio (ID, nome e emoji indicator), catálogo de serviços (item ID/nome, área e catálogo), responsável (ID, nome e email), cliente (ID, nome e status), seguidores, horas trabalhadas, SLA (status detalhado, incluindo "Fechado em" com data/hora de fechamento em horário de Brasília e "SLA de solução: cumprido/não cumprido" quando o ticket está fechado (cumprido = dentro do prazo); em ticket aberto, "SLA de atendimento"/"SLA de resolução" mostram o estado atual — no prazo ou estourado), equipamento vinculado, feedback/avaliação, URLs (interna e externa) campos personalizados opcionais e, em tickets antigos, os \"Campos do catálogo (formato antigo)\". A descrição sai em Markdown (sem HTML), cortada em 8.000 caracteres com aviso e a URL interna; link de imagem ou anexo com validade vencida (ex.: arquivos do chat de origem) sai marcado "(link vencido em DD/MM/AAAA HH:MM)", com aviso no fim da descrição: não tente outro link, oriente abrir o ticket no TiFlux; \"Última resposta\" sai como atendente/cliente. Datas e horas (criação, atualização, expirações de SLA e fechamento) em horário de Brasília (no compact, ISO com offset -03:00). No compact, os prazos saem rotulados: "Resolução vence" e "Atendimento vence" (com no prazo/estourado), "Prazo do estágio" e "SLA pausado". "Protocolo" não existe na API: o número que o cliente chama de protocolo costuma ser o número do ticket (use aqui) ou o ID de um chat (tente get_chat); se não achar, busque com list_tickets search.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -199,15 +200,28 @@ function slaCompactLines(sla) {
 
 // "Criado por": o nome vem de `created_by.name` (API com #104824). Sem a chave `created_by`
 // (API antiga), o execute resolve via GET /users/{id} e passa em createdByName (D1).
-// `created_by: null` ou `name: null` (usuario apagado/sem nome) → "ID n".
+// `name: null` (usuario apagado/sem nome) → "ID n". `created_by_id: null` (ticket criado
+// sem usuario: e-mail, Agente de IA, atividade recorrente) → "sem usuário (via <canal>)".
+// Fica local (2 slices usam texto parecido: get_ticket e list_tickets; regra dos 3 para _shared/).
+// oneLine em nome/canal: um "\n" vindo da API forjaria outro campo "**Rotulo:**" na linha seguinte.
 function createdByText(ticket, createdByName, { withId }) {
-  const apiName = typeof ticket.created_by?.name === 'string' ? ticket.created_by.name.trim() : '';
-  const name = apiName || createdByName;
+  const via = ticket.created_by_way_of ? oneLine(ticket.created_by_way_of) : '';
+  if (ticket.created_by_id === null) {
+    return via ? `sem usuário (via ${via})` : 'sem usuário';
+  }
+  const apiName = typeof ticket.created_by?.name === 'string' ? oneLine(ticket.created_by.name) : '';
+  const name = apiName || (createdByName ? oneLine(createdByName) : createdByName);
   let text;
   if (name) text = withId ? `${name} (ID ${ticket.created_by_id})` : name;
   else text = `ID ${ticket.created_by_id}`;
   // created_by_way_of vem do RESPONSE como string ja legivel ("Tiflux Web", "Whatsapp")
-  return ticket.created_by_way_of ? `${text} (via ${ticket.created_by_way_of})` : text;
+  return via ? `${text} (via ${via})` : text;
+}
+
+// Linha "Criado por" aparece com criador (id) ou com criador explicitamente nulo (sem usuario);
+// campo ausente (resposta antiga/parcial) → linha omitida.
+function hasCreatorInfo(ticket) {
+  return Boolean(ticket.created_by_id) || ticket.created_by_id === null;
 }
 
 // Teto de chats na linha "Chats vinculados" (o resto vira " · +N chats").
@@ -276,7 +290,7 @@ function formatTicket(ticketNumber, ticket, v, { createdByName } = {}) {
       if (ticket.requestor.email) reqParts.push(ticket.requestor.email);
       requestorCompact = `\nSolicitante: ${reqParts.join(' ')}`;
     }
-    const createdByCompact = ticket.created_by_id
+    const createdByCompact = hasCreatorInfo(ticket)
       ? `\nCriado por: ${createdByText(ticket, createdByName, { withId: false })}`
       : '';
     const chatsText = linkedChatsText(ticket.chats, true);
@@ -506,7 +520,7 @@ function formatTicket(ticketNumber, ticket, v, { createdByName } = {}) {
   // 0..12 que o filtro de INPUT do list_tickets usa. Confirmado em payload real de
   // producao (2026-08-28, GET /tickets/{n}): "Tiflux Web" (#99693), "Tiflux API"
   // (#99689), "Whatsapp" (#99685), "Email" (#99662) — batendo com o swagger.
-  const createdByInfo = ticket.created_by_id
+  const createdByInfo = hasCreatorInfo(ticket)
     ? `**Criado por:** ${createdByText(ticket, createdByName, { withId: true })}\n`
     : '';
 

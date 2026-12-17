@@ -38,7 +38,7 @@ const { fuzzyMatchItems } = require('../_shared/fuzzyMatch');
 const { resolveCatalogItemIds } = require('../_shared/catalogFilterResolver');
 const { paginationSchemaProperties } = require('../_shared/schemaProps');
 const { renderAppliedFilters } = require('../_shared/appliedFilters');
-const { escapeCell } = require('../_shared/markdown');
+const { escapeCell, oneLine } = require('../_shared/markdown');
 const { diagnoseZero } = require('../_shared/zeroDiagnostics');
 const { zeroFillTemporalBuckets, isoWeekRangeLabel } = require('../_shared/temporalBuckets');
 const { slugToNumber, validSlugs } = require('./createdByWayOf');
@@ -219,6 +219,23 @@ function analyticsRichLines(ticket) {
   return out;
 }
 
+// "Criado por" da listagem (view :index traz `created_by { id, name }`, #104824).
+// Retorna null quando a chave nao veio (API antiga) → linha/coluna omitida.
+// `created_by: null` = ticket criado sem usuario (e-mail, Agente de IA, atividade recorrente).
+// Nunca chama GET /users/{id} (N chamadas + permissao de admin). Fica local, sem ir para
+// _shared/: so 2 slices (get_ticket tem o seu, com fallback de /users) — regra dos 3.
+function listCreatedBy(ticket) {
+  if (!ticket || !Object.hasOwn(ticket, 'created_by')) return null;
+  const creator = ticket.created_by;
+  if (creator === null || creator === undefined) return { name: null, missing: true };
+  // Defensivo: string (contrato violado) vira o proprio nome; objeto sem nome e sem id → "sem nome".
+  const rawName = typeof creator === 'string' ? creator : creator.name;
+  const name = typeof rawName === 'string' ? oneLine(rawName) : '';
+  const id = typeof creator === 'object' ? creator.id : undefined;
+  const fallback = id !== null && id !== undefined ? `ID ${id}` : 'sem nome';
+  return { name: name || fallback, missing: false };
+}
+
 // compact: item ultra-terso — 1 linha por ticket
 function ticketCompactLine(ticket) {
   const n = ticket.ticket_number || 'N/A';
@@ -235,11 +252,14 @@ function ticketCompactLine(ticket) {
   const closedSuffix = (solvedInTime !== null && solvedInTime !== undefined)
     ? ` | fechado ${dateTime(solvedInTime, 'compact')}`
     : '';
-  // Canal de criacao SEMPRE por ultimo (Q3 da spec 2026-12-14): o Assistente IA le
-  // cols[4]/cols[5] por posicao, entao coluna nova so entra no fim.
+  // Colunas posicionais lidas pelo Assistente IA: cols[0] titulo, cols[4] estagio,
+  // cols[5] responsavel — coluna nova so entra no fim. "criado por <nome>" vem logo
+  // antes do canal; o canal de criacao fica SEMPRE por ultimo (Q3 da spec 2026-12-14).
   // "|" no valor quebraria as colunas posicionais: vira "/".
+  const creator = listCreatedBy(ticket);
+  const createdBySuffix = (creator && !creator.missing) ? ` | criado por ${escapeCell(creator.name.replace(/\|/g, '/'))}` : '';
   const viaSuffix = ticket.created_by_way_of ? ` | via ${escapeCell(String(ticket.created_by_way_of).replace(/\|/g, '/'))}` : '';
-  return `#${n} ${title} | ${client} | ${desk} | ${status} | ${stage} | ${responsible} | ${priority} | ${catalog} | criado ${created}${closedSuffix}${slaCompactSuffix(ticket)}${analyticsCompactSuffix(ticket)}${viaSuffix}\n`;
+  return `#${n} ${title} | ${client} | ${desk} | ${status} | ${stage} | ${responsible} | ${priority} | ${catalog} | criado ${created}${closedSuffix}${slaCompactSuffix(ticket)}${analyticsCompactSuffix(ticket)}${createdBySuffix}${viaSuffix}\n`;
 }
 
 // Guard de volume: quando o total real (X-Total-Items) supera o limiar e a listagem
@@ -293,6 +313,16 @@ function ticketListParts(tickets, total, v) {
   };
 }
 
+// rich: "Criado por" logo apos Solicitante (ou Cliente). Mesmo texto do get_ticket, sem "(ID n)".
+function createdByRichLine(ticket) {
+  const creator = listCreatedBy(ticket);
+  if (!creator) return '';
+  const who = creator.missing ? 'sem usuário' : creator.name;
+  // oneLine: nome/canal com "\n" forjaria um campo "**Status:**" etc. na linha seguinte.
+  const via = ticket.created_by_way_of ? ` (via ${oneLine(ticket.created_by_way_of)})` : '';
+  return `   ✍️ **Criado por:** ${who}${via}\n`;
+}
+
 // rich: card do ticket com catalogo + prioridade
 function ticketRichBlock(ticket, index) {
   const ticketNumber = ticket.ticket_number || 'N/A';
@@ -316,12 +346,14 @@ function ticketRichBlock(ticket, index) {
   // (O resumo de `description` saiu: a view :index nao traz o campo — era codigo morto.)
   const requestorName = ticket.requestor?.name;
   const requestorLine = requestorName ? `   🙋 **Solicitante:** ${requestorName}\n` : '';
+  const createdByLine = createdByRichLine(ticket);
 
   return `**${index + 1}. Ticket #${ticketNumber}**\n` +
     `   📝 **Título:** ${title}\n` +
     `   👤 **Responsável:** ${responsibleName}\n` +
     `   🏢 **Cliente:** ${clientName}\n` +
     requestorLine +
+    createdByLine +
     `   🗂️ **Mesa:** ${deskName}\n` +
     `   📊 **Estágio:** ${stageName}\n` +
     `   🚨 **Status:** ${status}\n` +
@@ -479,7 +511,7 @@ function buildFilterEntries(opts) {
 
 const schema = {
   name: 'list_tickets',
-  description: `Lista tickets. Já traz data/hora de ABERTURA (rich: "Criado em", com hora em horário de Brasília) e, quando fechado, de FECHAMENTO ("Fechado em" no rich; sufixo "| fechado ..." no compact); em ticket aberto, o VENCIMENTO do SLA ("Resolução vence"/"| resolução vence ...", "atendimento vence ..." e "pausado"; " (estourado)" quando o prazo já passou e o SLA estourou — atendimento com prazo passado só aparece se estourou). Em ticket FECHADO traz o veredito do SLA ("SLA de solução cumprido"/"SLA de solução não cumprido" e "SLA de atendimento cumprido"/"SLA de atendimento não cumprido"; cumprido = dentro do prazo; mesa sem SLA não mostra veredito). Todo ticket traz a duração ("durou Xd Yh" do aberto ao fechado; "aberto há Xd" se aberto) e, quando a API informa, quem respondeu por último ("última resposta: cliente" ou "atendente"), nos modos rich e compact. No compact, a linha termina com "| via <canal>" (canal em que o ticket foi criado, ex.: "via Whatsapp"). Não é preciso chamar get_ticket por ticket para essas datas nem para o SLA. A API não ordena pelo prazo: ordene você. Para CONTAR/COMPARAR/TENDÊNCIA use \`group_by\` ou \`get_tickets_comparison\` (dois períodos), sem paginar — inclusive % de SLA cumprido (group_by "sla"/"responsible,sla"/"desk,sla") e solicitantes únicos (group_by "requestor").
+  description: `Lista tickets. Já traz data/hora de ABERTURA (rich: "Criado em", com hora em horário de Brasília) e, quando fechado, de FECHAMENTO ("Fechado em" no rich; sufixo "| fechado ..." no compact); em ticket aberto, o VENCIMENTO do SLA ("Resolução vence"/"| resolução vence ...", "atendimento vence ..." e "pausado"; " (estourado)" quando o prazo já passou e o SLA estourou — atendimento com prazo passado só aparece se estourou). Em ticket FECHADO traz o veredito do SLA ("SLA de solução cumprido"/"SLA de solução não cumprido" e "SLA de atendimento cumprido"/"SLA de atendimento não cumprido"; cumprido = dentro do prazo; mesa sem SLA não mostra veredito). Todo ticket traz a duração ("durou Xd Yh" do aberto ao fechado; "aberto há Xd" se aberto) e, quando a API informa, quem respondeu por último ("última resposta: cliente" ou "atendente"), nos modos rich e compact. Cada ticket traz quem o criou: rich "Criado por: Ana (via Whatsapp)"; compact "| criado por Ana | via Whatsapp" (a linha termina com "| via <canal>", canal em que o ticket foi criado). "sem usuário" = criado automaticamente pelo canal (e-mail, Agente de IA, atividade recorrente); no compact, sem a coluna "criado por". Para "quem abriu/criou esses tickets?" responda com "Criado por" (não com Solicitante, que é para quem o ticket foi aberto), sem chamar get_ticket por ticket. Não há filtro por criador: filtre pelo recorte e conte pelo "Criado por" da página. Não é preciso chamar get_ticket por ticket para essas datas nem para o SLA. A API não ordena pelo prazo: ordene você. Para CONTAR/COMPARAR/TENDÊNCIA use \`group_by\` ou \`get_tickets_comparison\` (dois períodos), sem paginar — inclusive % de SLA cumprido (group_by "sla"/"responsible,sla"/"desk,sla") e solicitantes únicos (group_by "requestor").
 
 **Regras:**
 - Status sozinho (filter_by/is_closed) NÃO basta: exige MESA ou outro recorte forte (cliente, solicitante, responsável, stage_ids, período, período de atualização (update_start_datetime/update_end_datetime), sla_expiring_before, search com 3+ caracteres, catálogo, prioridade, group_by). search mais curto só vale junto com a mesa (ou outro recorte). Busca ampla sem recorte → PERGUNTE a mesa antes de chamar.

@@ -45,7 +45,7 @@ const schema = {
 
 **Obrigatorios:** title, description, cliente (client_id ou client_name) e mesa (desk_id ou desk_name). Na conversao de pre-ticket, so title e description saem (vem do pre-ticket); client_id e mesa continuam obrigatorios. Antes de criar em lote, resolva cliente e mesa uma vez (search_client/list_desks) e repita os IDs.
 
-**Campos que a mesa pode exigir:** prioridade OU item de catalogo, e dados do solicitante (nome, e-mail, telefone, ramal), grupo de recurso/equipamento ou anexo. Se a API recusar por campo obrigatorio, peca ao usuario o que falta (de uma vez, se souber os demais pela mesa em get_desk) e chame de novo com o campo: requestor_ramal (ex: "2041"), equipment_group_id ou equipment_id (ex: 15), priority_id, services_catalogs_item_id, requestor_telephone, files_base64.
+**Campos que a mesa pode exigir:** prioridade OU item de catalogo, e dados do solicitante (nome, e-mail, telefone, ramal), grupo de recurso/equipamento ou anexo. Se a API recusar por campo obrigatorio, o erro lista TODOS os campos que faltam: peca tudo ao usuario de uma vez e chame de novo com todos eles. Exemplos de parametros: requestor_ramal (ex: "2041"), equipment_group_id ou equipment_id (ex: 15), priority_id, services_catalogs_item_id, requestor_telephone, files_base64.
 
 **Solicitante:** o vinculo canonico e o requestor_id. O MCP resolve requestor_email e requestor_name para requestor_id quando o cadastro existe — prioridade: requestor_id > requestor_email > requestor_name; mais de um match → lista para desambiguacao.
 

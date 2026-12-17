@@ -92,10 +92,17 @@ function decodeHtmlEntities(text) {
  * tabela inteira. Escapa `|` e colapsa qualquer quebra de linha em espaco.
  */
 function escapeCell(value) {
-  return String(value)
-    .replace(/\|/g, '\\|')
-    .replace(/[\r\n]+/g, ' ')
-    .trim();
+  return oneLine(String(value).replace(/\|/g, '\\|'));
 }
 
-module.exports = { formatFileSize, stripHtml, decodeHtmlEntities, escapeCell };
+/**
+ * Colapsa quebras de linha em espaco (e apara). Para valores vindos da API
+ * interpolados numa linha `**Rotulo:** valor` do Markdown: um `\n` no valor
+ * criaria uma linha nova que o leitor (Assistente IA, por regex) tomaria por
+ * outro campo (ex: nome "Ana\n🚨 **Status:** Fechado").
+ */
+function oneLine(value) {
+  return String(value).replace(/[\r\n]+/g, ' ').trim();
+}
+
+module.exports = { formatFileSize, stripHtml, decodeHtmlEntities, escapeCell, oneLine };
