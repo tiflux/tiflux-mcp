@@ -146,7 +146,7 @@ Qualquer cliente MCP funciona com o servidor hospedado:
 
 - **Tickets**: criar, consultar, atualizar, fechar, cancelar, reabrir e listar tickets com filtros avançados — incluindo transferência de mesa, histórico de estágios e SLA; cumprimento de SLA (percentual de SLA de solução e de atendimento cumprido nos tickets fechados) do recorte, por responsável e por mesa, e total de solicitantes únicos, numa consulta (`list_tickets` com `group_by` `sla`, `responsible,sla`, `desk,sla` e `requestor`); contagem por canal de criação (WhatsApp, e-mail, web…) numa consulta (`list_tickets` com `group_by` `origin`); chats vinculados ao ticket e nome de quem o criou (`get_ticket`); relatório de avaliações de atendimento (CSAT) com comparação de período, também agrupado por atendente, cliente ou mesa numa consulta (`get_tickets_feedback_report` com `group_by`); valores extras cobrados do cliente, com faturado × a faturar (`list_ticket_extra_values`), custos internos da operação (`list_ticket_internal_costs`) e deslocamentos e caronas lançados no ticket, com os totais avulsos × contrato (`list_ticket_shift_entries`), somente leitura; agrupar um ticket em outro, com o agrupado cancelado (`merge_ticket`, irreversível)
 - **Comunicações internas e respostas**: criar, listar, editar e excluir comunicações internas e respostas de tickets, com anexos (até 10 arquivos de 25MB cada); registrar resposta em nome do cliente (`create_client_answer`, só Administrador)
-- **Apontamentos de horas**: criar, corrigir (`update_appointment`, com o antes e o depois do que mudou) e listar apontamentos de trabalho em tickets; listagem global por período com filtros server-side (`list_appointments_global`); relatório agregado de apoio N2 por técnico e mesa com totalizadores (`list_appointments_report`); pré-apontamentos (cronômetros em andamento) via `list_pre_appointments`; iniciar e pausar o cronômetro de apontamento do ticket, como o botão "Play apontamento" (`control_pre_appointment`, vale para o usuário autenticado). O detalhe de valorização mostra o aditivo do contrato (número, versão e modalidade).
+- **Apontamentos de horas**: criar, corrigir (`update_appointment`, com o antes e o depois do que mudou), excluir (`delete_appointment`, um por chamada, conferido antes pelo ID) e listar apontamentos de trabalho em tickets; listagem global por período com filtros server-side (`list_appointments_global`); relatório agregado de apoio N2 por técnico e mesa com totalizadores (`list_appointments_report`); pré-apontamentos (cronômetros em andamento) via `list_pre_appointments`; iniciar e pausar o cronômetro de apontamento do ticket, como o botão "Play apontamento" (`control_pre_appointment`, vale para o usuário autenticado). O detalhe de valorização mostra o aditivo do contrato (número, versão e modalidade).
 - **Chats (WhatsApp)**: listar caixa de entrada/meus/em atendimento/arquivados, ler o conteúdo/mensagens de um chat (`list_chat_messages`, incluindo a transcrição já existente dos áudios e, com `include_image_transcription`, a descrição das imagens já descritas pelo Agente de IA ou pela triagem — sem gerar texto novo nem consumir créditos; exige acesso aos recursos de IA do TiFlux), transferir e vincular chats, enviar mensagens, finalizar e cancelar atendimentos (`cancel_chat` — sem ticket nem item de catálogo); relatório de avaliações de atendimento (CSAT) com comparação de período, também agrupado por atendente, cliente ou canal numa consulta (`get_chats_feedback_report` com `group_by`); chats atendidos por atendente no período (`get_chats_attended_by_attendant`)
 - **Clientes**: CRUD completo — dados cadastrais, mesas e grupos técnicos vinculados, usuários do portal e permissões de e-mail; saúde da carteira com faixa por cliente (vermelho, amarelo, verde) e o motivo de cada faixa (`get_clients_health_report`); arquivos anexados ao cadastro do cliente, lista e detalhe com link temporário (`list_client_files`, `get_client_file`; só leitura)
 - **Usuários/Agentes** (admin): criar, consultar e atualizar agentes/atendentes — incluindo licenças, grupo técnico por nome e ativar/inativar (requer chave de administrador); atualizar o próprio perfil — nome, ramal e telefone (`update_my_profile`; troca de e-mail bloqueada no MCP)
@@ -1592,6 +1592,8 @@ Search for users by name to use as responsible in tickets.
 **Non-admin support (fallback via attendant groups):**
 If the API key belongs to a non-admin user, `GET /users` returns 403. In this case, the tool automatically falls back to enumerating attendant groups (`GET /technical-groups`) and their members (`GET /technical-groups/{id}/users`), then applies fuzzy matching by name. The result is identical to the admin path — no parameter change needed. A note is added to the output when the fallback was used.
 
+**No result (#105103):** the line `**Resultado:** Nenhum usuario encontrado` stays as is and is followed by a hint: an inactive attendant may not show up in this search but stays responsible for their tickets; to find the tickets of someone who left, use `list_tickets` with `filter_by="open"` and `group_by="responsible"` and look for the name; administrators can also try `active:false` (this last suggestion is omitted when the search already used `active:false`).
+
 **Implementation Note:**
 For admin users, the Tiflux API does not support name-based filtering in the `/users` endpoint — the tool fetches up to 200 users and filters client-side. For non-admin users, the tool uses the technical-groups chain and deduplicates users that appear in multiple groups.
 
@@ -1626,6 +1628,8 @@ Search for technical attendants (users who can be assigned as responsible) in Ti
 ```
 
 **Returns:** List of attendants with `id`, `name`, and `email`. Use the `id` in `responsible_id`.
+
+**No result (#105103):** the line `**Nenhum atendente tecnico encontrado**` stays as is and is followed by a hint: an inactive attendant does not show up in this search but stays responsible for their tickets; to find the tickets of someone who left, use `list_tickets` with `filter_by="open"` and `group_by="responsible"` and look for the name.
 
 ### create_user
 Create a new user/agent in Tiflux (**requires administrator permission** — returns 403 for non-admin keys). Required fields: `name`, `email`, and either `technical_group_id` or `technical_group_name`. License fields are optional and only sent if provided.
@@ -2734,8 +2738,56 @@ Other errors: 403 `40304` → Tickets license message; 404 → appointment of an
 }
 ```
 
+### delete_appointment
+Delete one appointment from a ticket by ID. Use it only when the user asks to delete/remove an appointment; to fix the time range, date or contract, use `update_appointment`. To find the `appointment_id`, call `list_appointments` on the ticket and confirm with the user which appointment to delete (date and time range). One appointment per call. **Cannot be undone.**
+
+**Description (tool schema):** "Excluir um apontamento de um ticket pelo ID. Use só quando o usuário pedir para apagar/excluir; para corrigir horário, data ou contrato, use update_appointment. Para achar o appointment_id, chame list_appointments do ticket e confirme com o usuário qual apontamento apagar (data e horário). Exclui um por chamada. A API recusa em ticket faturado ou com SLA pausado, e não exclui o último apontamento de ticket fechado. Ticket fechado exige "Editar valores de tickets fechados"; apontamento de outra pessoa exige "Editar apontamentos de todos". Se não conseguir conferir o apontamento no ticket antes, nada é excluído: tente de novo. Não dá para desfazer. A resposta repete o que foi apagado (data, horário, duração, atendente)."
+
+**Parameters:**
+- `ticket_number` (string, required): ticket of the appointment (digits only; `"#123"` is accepted).
+- `appointment_id` (integer, required): ID of the appointment to delete (from `list_appointments`).
+
+**Checked before deleting:** like `update_appointment`, the tool reads the ticket's appointment list (`GET /tickets/{n}/appointments`, pages of 200, up to 5 pages). If the list ends without the ID, **nothing is deleted** (`Apontamento #X não encontrado no ticket #N. Nada foi excluído.`) and the `DELETE` is not sent. If that read fails (API error, e.g. 401/403/5xx, or a network/internal error), **nothing is deleted** and the `DELETE` is not sent: the answer says the appointment could not be checked on the ticket (`Não foi possível conferir o apontamento #X no ticket #N`, with `Código`/`Mensagem`) and suggests trying again or checking with `list_appointments`; a 404 on that read means the ticket does not exist (or no access). Only when the ID is beyond the first 1000 appointments (5 full pages) the delete still goes through and the API decides (404 if the ID does not exist); the answer then says it was not read before and has no summary.
+
+**Returns (204):**
+```
+**✅ Apontamento #555 excluído do ticket #123**
+
+**O que foi apagado:**
+**Data:** 2026-12-16
+**Horário:** 09:00 - 10:30 (duração 1:30)
+**Atendente:** Fulano
+**Valorização:** Remoto · Contrato · Contrato Contrato Horas (#77) · valor R$ 150,00
+**Descrição:** ... (cut at 300 characters)
+
+A duração do ticket foi recalculada. Não há como desfazer.
+```
+
+**Refusals (`Código`/`Mensagem` unchanged, the Portuguese sentence goes in `**Como resolver:**`):**
+
+| API answer | What the tool says |
+|---|---|
+| 403 `The appointment cannot be deleted because the ticket is already billed` | billed ticket: the appointment can no longer be deleted |
+| 403 `The appointment cannot be deleted while the ticket SLA is paused` | resume the SLA (`update_ticket stopped:false`) and try again |
+| 403 `You need the permission to edit closed tickets to delete appointments of a closed ticket` | closed ticket: requires the permission "Editar valores de tickets fechados" |
+| 403 `You can only delete your own appointments` | without "Editar apontamentos de todos", only your own appointments |
+| 403 `40304` | Tickets license message |
+| 422 `A closed ticket must have at least one appointment` | the last appointment of a closed ticket cannot be deleted: fix it with `update_appointment` or reopen the ticket |
+| 404 ticket | the ticket does not exist (or no access) |
+| 404 appointment | the appointment does not exist on the ticket (may already be deleted); nothing was deleted |
+
+Timeout or network error: the delete is **not retried** and the answer says the result is uncertain — check with `list_appointments` before repeating.
+
+**Example:**
+```json
+{
+  "ticket_number": "123",
+  "appointment_id": 555
+}
+```
+
 ### list_appointments
-List appointments (work-hour records) of a specific ticket with optional filters. When available, each appointment card includes valorization details (attendance type, contract or loose service, contract rider, travel shift, value) and geolocation entries. The ID of each appointment (`Apontamento #ID`) is the `appointment_id` used by `update_appointment` to fix it.
+List appointments (work-hour records) of a specific ticket with optional filters. When available, each appointment card includes valorization details (attendance type, contract or loose service, contract rider, travel shift, value) and geolocation entries. The ID of each appointment (`Apontamento #ID`) is the `appointment_id` used by `update_appointment` to fix it and by `delete_appointment` to delete it.
 
 **Header (v2.81.0):** `N de TOTAL` (`X-Total-Items`) or `N nesta página` — was `N encontrados`, the page size.
 
@@ -3022,6 +3074,8 @@ Listar chats arquivados (finalizados ou cancelados) com filtros opcionais de dat
 
 **Chats without attendance (v2.87.0):** an archived chat that nobody assumed (`assumed_at` null) shows `Assumido em: não assumido`, and the header gains `Nesta página: X de Y sem atendimento (não assumidos)`. For "who was left without attendance yesterday?": filter by `finished_at_start`/`finished_at_end` and read the not-assumed items. The count is per page: when `Total` is larger than the limit, page through and add up. (`get_chat`, `list_inbox_chats` and `list_in_attendance_chats` keep omitting the line when `assumed_at` is null.)
 
+**Order of the page (#104938):** always newest first. With a date filter the page is ordered by the **same date as the filter** (`finished_at_*` → `order_by=finished_at`; only `created_at_*` → `order_by=created_at`; both → `finished_at`), which also makes old periods answer fast (March 2025 on the test base: timeout at 50s before, 0.4s after). Without a date filter nothing is sent and the API orders by update time. The header ends with `Ordem: finalização|criação|atualização (mais recente primeiro)`, so the agent knows which date orders the pages. `order_by` forces another order; the total and the set of chats do not change, only the order across pages.
+
 **Period criterion (v2.81.0):** `created_at_*` counts chats **opened** in the period; `finished_at_*` counts chats **finished** in the period — the totals differ (e.g. cancelled chats in 2026 on staging: 5,644 by creation × 6,516 by finishing). The description asks the agent to say which one it used and to cite the header total (`20 de 5644`) instead of paging.
 
 **Parameters:**
@@ -3038,6 +3092,7 @@ Listar chats arquivados (finalizados ou cancelados) com filtros opcionais de dat
 - `created_at_end` (string, optional): Filter chats created on or before this datetime. Pure date (`YYYY-MM-DD`) = end of day in Brazil time (normalized to `T23:59:59-03:00`). Must be >= `created_at_start`
 - `finished_at_start` (string, optional): Filter chats finished on or after this datetime. Same pure-date normalization as `created_at_start`. Only applicable to archived chats
 - `finished_at_end` (string, optional): Filter chats finished on or before this datetime. Same pure-date normalization as `created_at_end`. Must be >= `finished_at_start`. Only applicable to archived chats
+- `order_by` (string, optional, enum `updated_at`/`finished_at`/`created_at`): order field, always descending. Omit it to let the MCP use the date filter field (see "Order of the page"); a value outside the enum is rejected locally (validation error listing the 3 accepted values) before calling the API
 
 **Returns:**
 Paginated list of archived chats. Each item includes origin (displayed as `_type`, e.g. `whatsapp`, `chat`), canceled/assessment status, client, contact/requestor (`Solicitante:`/`Contato:`, see list_inbox_chats), department, `Última msg do cliente em:` timestamp, creation date, `Assumido em:` timestamp (Brazil time in `rich`; **`Assumido em: não assumido`** when nobody assumed the chat — only in this tool, in both modes), and — when the chat has a linked ticket — `Ticket: #<number> — <title>` (title normalized to a single line and truncated at 150 chars; the whole line is omitted when no ticket is linked). Shows `Total:` when the API returns the total item count.
@@ -5867,16 +5922,17 @@ The MCP server integrates with the following Tiflux API v2 endpoints:
 - `POST /tickets/{ticket_number}/merge` - Merge a ticket into another; the merged ticket is cancelled, irreversible (`merge_ticket`)
 - `PUT /tickets/{ticket_number}/checklists/{id}/items/{index}` - Fill or clear a single checklist field (`update_ticket_checklist_item`; payload: `{ value }` for text/textarea/value/radio or `{ options: [{id, checked}] }` for checkbox; `{ value: null }` clears any field)
 - `POST /tickets/{ticket_number}/appointments` - Create a ticket appointment. Supports 9 valorization fields: `attendance` (1/2/3), `attendance_kind` (1/2), `contract_rider_id`, `loose_service_id`, `shift_id`, `shift_owner_ticket_number`, `guarantee`, `value`, `external_user_name`. Plus 3 name-resolution params: `shift_name`, `loose_service_name`, `contract_name`.
+- `DELETE /tickets/{ticket_number}/appointments/{id}` - Delete a ticket appointment (204, no body; the ticket duration is recalculated). Used by `delete_appointment`, without retry, after reading `GET /tickets/{ticket_number}/appointments` to confirm the ID.
 - `PUT /tickets/{ticket_number}/appointments/{id}` - Partial edit of a ticket appointment (accepts PATCH too); returns the full appointment (same view as the list). Used by `update_appointment`, which reads `GET /tickets/{ticket_number}/appointments` first for the before/after.
 - `GET /appointments` - List global appointments across all tickets with server-side filters (user_ids, desk_ids, client_ids, contract_ids, contract_group_ids, start_date, end_date, include_valorization); returns X-Total-Items header. Response includes `external_user_name`, `valorization.shift_owner_ticket`, and `contract` at the item top level (view :global). Used by `list_appointments_global` and `list_appointments_report`.
-- `GET /tickets/{ticket_number}/appointments` - List ticket appointments with filters; returns X-Total-Items header. Response includes `external_user_name` and `valorization.shift_owner_ticket`. Used by `list_appointments` and by `update_appointment` ("before" read).
+- `GET /tickets/{ticket_number}/appointments` - List ticket appointments with filters; returns X-Total-Items header. Response includes `external_user_name` and `valorization.shift_owner_ticket`. Used by `list_appointments` and by `update_appointment`/`delete_appointment` ("before" read).
 - `GET /tickets/{ticket_number}/pre-appointments` - List open (in-progress) time records for a ticket; returns X-Total-Items header. Requires "Criar e editar apontamentos" permission and Tickets license. Used by `list_pre_appointments`.
 - `POST /tickets/{ticket_number}/pre-appointments?_action=play|stop` - Start or pause the authenticated user's stopwatch on a ticket (`control_pre_appointment`)
 - `GET /chats/{id}` - Retrieve chat details. `origin` is an object `{ integration_id, _type, fields }`; displayed as `_type`. `assumed_at` synthesized for legacy chats (may differ from listing). `department.selected_at` shown as "Entrou na fila em" (v2.81.0)
 - `GET /chats/inbox` - List inbox chats. `origin` object → `_type`; `assumed_at` always null (unassumed chats)
 - `GET /chats/mine` - List chats assigned to the authenticated user. `origin` object → `_type`; `assumed_at` raw column
 - `GET /chats/in_attendance` - List chats currently in attendance. `origin` object → `_type`; `assumed_at` raw column
-- `GET /chats/archived` - List archived (finished or canceled) chats. `origin` object → `_type`; `assumed_at` raw column. `X-Total-Items` → header `N de TOTAL`; `department.selected_at` → "Entrou na fila em"; `created_at_*`/`finished_at_*` are applied before the total (v2.81.0)
+- `GET /chats/archived` - List archived (finished or canceled) chats. `origin` object → `_type`; `assumed_at` raw column. `X-Total-Items` → header `N de TOTAL`; `department.selected_at` → "Entrou na fila em"; `created_at_*`/`finished_at_*` are applied before the total (v2.81.0); `order_by` (`updated_at`/`finished_at`/`created_at`, descending) is sent with the field of the date filter
 - `GET /chats/{id}/messages` - List messages of a chat in chronological order (`list_chat_messages`). Optional `include_image_transcription=true` returns the AI image descriptions (`media.transcription`)
 - `PUT /chats/{id}` - Update a chat (transfer attendant/department, link ticket)
 - `POST /chats/send_message` - Send a WhatsApp message (free text or HSM template); reuses an open chat with the number on the same integration, otherwise creates one; optional `chat_flux_id` puts the chat on a chatbot step

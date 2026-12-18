@@ -8,6 +8,7 @@ const TiFluxAPI = require('../../api/tiflux-api');
 const slices = [
   require('./createAppointment'),
   require('./updateAppointment'),
+  require('./deleteAppointment'),
   require('./listAppointments'),
   require('./listAppointmentsGlobal'),
   require('./listAppointmentsReport')

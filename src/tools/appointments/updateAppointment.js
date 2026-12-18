@@ -30,6 +30,7 @@ const {
   valorizationSummaryLine, diffAppointment
 } = require('./appointmentFormat');
 const createSchema = require('./createAppointment').schema;
+const { BEFORE_PAGE_LIMIT, BEFORE_MAX_PAGES, readBefore, notFoundInTicketResponse, deniedReason, matchHint } = require('./appointmentLookup');
 
 const createProps = createSchema.inputSchema.properties;
 
@@ -100,8 +101,6 @@ const NO_BLANK_FIELDS = [
   'contract_name', 'loose_service_name', 'shift_name', 'value', 'guarantee'
 ];
 
-const BEFORE_PAGE_LIMIT = 200;
-const BEFORE_MAX_PAGES = 5;
 const KIND_TO_INT = { Loose: 1, Contract: 2 };
 const TIME_PATTERN = /^\d{2}:\d{2}$/;
 const UNCERTAIN_STATUSES = new Set(['TIMEOUT', 'CONNECTION_ERROR']);
@@ -153,38 +152,6 @@ function validateSentConflicts(p) {
     return '`end_time` deve ser maior ou igual a `init_time`.';
   }
   return null;
-}
-
-/**
- * Le o apontamento atual na listagem do ticket (a API nao tem GET unitario).
- * Ausente com a lista terminada → {found:null, failed:false} (nao existe no ticket).
- * Ausente nas 5 paginas cheias → {failed:true, capped:true}: pode estar alem do teto, entao
- * nao afirma inexistencia; segue sem "antes" e a API decide o 404.
- * @returns {Promise<{found: object|null, failed: boolean, capped?: boolean}>}
- */
-async function readBefore(api, ticketNumber, appointmentId) {
-  const target = Number(appointmentId);
-  try {
-    for (let offset = 1; offset <= BEFORE_MAX_PAGES; offset++) {
-      const response = await api.listAppointments(ticketNumber, { offset, limit: BEFORE_PAGE_LIMIT });
-      if (response.error) return { found: null, failed: true, error: response.error };
-      const page = response.data || [];
-      const found = page.find(a => Number(a.id) === target);
-      if (found) return { found, failed: false };
-      if (page.length < BEFORE_PAGE_LIMIT) return { found: null, failed: false };
-    }
-  } catch (error) {
-    return { found: null, failed: true, error: error.message };
-  }
-  return { found: null, failed: true, capped: true };
-}
-
-function notFoundInTicketResponse(ticketNumber, appointmentId) {
-  return errorResponse(
-    `**❌ Apontamento #${appointmentId} não encontrado no ticket #${ticketNumber}**\n\n` +
-    `Nenhuma alteração foi enviada.\n\n` +
-    `*Use \`list_appointments\` do ticket #${ticketNumber} para achar o ID certo (o apontamento pode ser de outro ticket).*`
-  );
 }
 
 /**
@@ -249,14 +216,6 @@ function buildBody(p, ids) {
   return body;
 }
 
-// Recusas 403 (40301, razao em detail.error): trecho fixo da API → frase em pt (termos da UI).
-const DENIED_REASONS = [
-  ['ticket is already billed', 'Ticket faturado: o apontamento não pode mais ser alterado.'],
-  ['ticket SLA is paused', 'O SLA do ticket está pausado: retome o SLA do ticket (update_ticket stopped:false) e tente de novo.'],
-  ['permission to edit closed tickets', 'Ticket fechado: corrigir apontamento exige a permissão "Editar valores de tickets fechados". Peça ao administrador ou reabra o ticket.'],
-  ['only edit your own appointments', 'Sem a permissão "Editar apontamentos de todos", você só corrige os próprios apontamentos. Peça a quem lançou ou ao administrador.']
-];
-
 // 403 generico do CanCan (sem razao propria): a API nao diz a causa. Casos comuns: apontamento de
 // outra pessoa sem "Editar apontamentos de todos", falta da permissao de apontamentos ou do acesso a mesa.
 const GENERIC_DENIED_FRAGMENT = 'not authorized';
@@ -268,11 +227,6 @@ const UNPROCESSABLE_HINTS = [
   ['cycle of this revision date is already billed', 'Ticket revisado: o ciclo do contrato na data de revisão já foi faturado. Use outro contrato.'],
   ["appointment_type 'Appointments with no Valorization'", 'Esta mesa não tem valorização: só dá para corrigir data, horário, descrição e executor externo (external_user_name). Omita attendance, attendance_kind, contrato, serviço avulso, deslocamento, garantia e valor.']
 ];
-
-function matchHint(table, text) {
-  const hit = table.find(([fragment]) => text.includes(fragment));
-  return hit ? hit[1] : null;
-}
 
 function updateApiErrorResponse(response, ticketNumber, appointmentId) {
   const title = `**❌ Erro ao atualizar o apontamento #${appointmentId} no ticket #${ticketNumber}**`;
@@ -288,7 +242,7 @@ function updateApiErrorResponse(response, ticketNumber, appointmentId) {
   }
 
   if (response.status === 403) {
-    const reason = matchHint(DENIED_REASONS, text);
+    const reason = deniedReason(text, 'edit');
     if (reason) return apiFailureResponse(title, response, `**Como resolver:** ${reason}`);
     if (text.includes(GENERIC_DENIED_FRAGMENT)) {
       return apiFailureResponse(title, response, `**Como resolver:** ${GENERIC_DENIED_HINT}`);

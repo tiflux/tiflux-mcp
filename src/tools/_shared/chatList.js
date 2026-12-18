@@ -160,16 +160,17 @@ function chatItemBody(chat, verbosity) {
  * @param {number|string} [opts.limit]
  * @param {string} [opts.verbosity]
  * @param {number} [opts.total] - total do header x-total-items (quando houver)
- * @param {(chats: object[]) => string} [opts.pageSummary] - linha extra sob o cabecalho ('' omite)
+ * @param {(chats: object[], filters?: object) => string} [opts.pageSummary] - linha extra sob o cabecalho ('' omite)
+ * @param {object} [opts.filters] - filtros enviados a API (repassados ao pageSummary)
  * @returns {string}
  */
-function formatChatList(chats, { title, formatItem, offset, limit, verbosity, total, pageSummary }) {
+function formatChatList(chats, { title, formatItem, offset, limit, verbosity, total, pageSummary, filters }) {
   const v = verbosity || 'rich';
   const currentOffset = Number.parseInt(offset) || 1;
   const currentLimit = Number.parseInt(limit) || 20;
 
   // Linha opcional logo abaixo do cabecalho (ex.: nao assumidos da pagina no arquivado).
-  const summary = typeof pageSummary === 'function' ? pageSummary(chats) : '';
+  const summary = typeof pageSummary === 'function' ? pageSummary(chats, filters) : '';
   const summaryText = summary ? `${summary}\n\n` : '';
   const head = `**${title}** (${pageCountLabel(chats.length, total)})\n\n${summaryText}`;
   const truncatedHead = (shown) => `**${title}** (${cutCountLabel(shown, total, chats.length, 'encontrados')})\n\n${summaryText}`;
@@ -225,7 +226,7 @@ function onlineWaitingChatItem(chat, index, verbosity) {
  * @param {string} cfg.emptyTitle
  * @param {string} cfg.emptyHint
  * @param {(response: object) => (object|undefined)} [cfg.onApiError]
- * @param {(chats: object[]) => string} [cfg.pageSummary] - linha extra sob o cabecalho (ver formatChatList)
+ * @param {(chats: object[], filters?: object) => string} [cfg.pageSummary] - linha extra sob o cabecalho (ver formatChatList)
  * @returns {{ name: string, schema: object, execute: Function, format: Function }}
  */
 function defineChatListSlice({
@@ -248,8 +249,8 @@ function defineChatListSlice({
     }
   };
 
-  function format(chats, offset, limit, verbosity, total) {
-    return formatChatList(chats, { title, formatItem, offset, limit, verbosity, total, pageSummary });
+  function format(chats, offset, limit, verbosity, total, filters) {
+    return formatChatList(chats, { title, formatItem, offset, limit, verbosity, total, pageSummary, filters });
   }
 
   async function execute(args, { api, verbosity }) {
@@ -259,7 +260,7 @@ function defineChatListSlice({
     return executeChatList({
       request: () => api[apiMethod](filters),
       offset, noun, emptyTitle, emptyHint, onApiError,
-      render: (chats, total) => format(chats, offset, limit, verbosity, total)
+      render: (chats, total) => format(chats, offset, limit, verbosity, total, filters)
     });
   }
 

@@ -1633,6 +1633,23 @@ class TiFluxAPI {
   }
 
   /**
+   * Exclui um apontamento de um ticket
+   * DELETE /tickets/{ticket_number}/appointments/{id} (204 sem corpo)
+   *
+   * Transporte puro (BE-003). Exclusao destrutiva: sem retry (NO_RETRY), o slice avisa que o
+   * resultado e incerto em timeout/erro de rede.
+   */
+  async deleteAppointment(ticketNumber, appointmentId) {
+    return await this.makeRequest(
+      `/tickets/${encodeURIComponent(ticketNumber)}/appointments/${encodeURIComponent(appointmentId)}`,
+      'DELETE',
+      null,
+      {},
+      NO_RETRY
+    );
+  }
+
+  /**
    * Lista apontamentos de um ticket com paginacao e filtros
    * GET /tickets/{ticket_number}/appointments
    */
@@ -2397,6 +2414,7 @@ class TiFluxAPI {
     if (filters.started_by != null) params.append('started_by', filters.started_by);
     if (filters.canceled != null) params.append('canceled', filters.canceled ? 'true' : 'false');
     appendChatDateFilters(params, filters, { includeFinished: true });
+    if (filters.order_by) params.append('order_by', filters.order_by);
 
     // Busca pesada no api_rails (historico inteiro de chats da org; estourava os 15s padrao em staging e
     // producao mesmo com 1 dia e limit=5): mesma opcao dos relatorios, uma tentativa so, ate 50s.

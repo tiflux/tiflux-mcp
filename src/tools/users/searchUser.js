@@ -57,6 +57,15 @@ function formatUsersList(name, users) {
   return text;
 }
 
+// #105103: dica do atendente inativo depois de "**Resultado:** Nenhum usuario encontrado" (linha
+// lida pelo Prisma, nao muda). O fallback por grupos de atendimento nao filtra inativos de forma
+// garantida, entao o texto diz "pode nao aparecer". A sugestao de active:false so entra quando a
+// busca ainda nao usou active:false.
+const INACTIVE_USER_HINT =
+  'Atendente inativo pode não aparecer nesta busca, mas continua responsável pelos tickets dele. ' +
+  'Para achar os tickets de quem saiu, use list_tickets com filter_by="open" e group_by="responsible" e procure o nome na lista.';
+const TRY_INACTIVE_HINT = ' Se você é administrador, tente active:false.';
+
 async function execute(args, { api }) {
   const { name, type, active, limit, offset } = args;
 
@@ -95,7 +104,8 @@ async function execute(args, { api }) {
       return textResponse(
         `**Busca por "${name}"**\n\n` +
         `**Resultado:** Nenhum usuario encontrado\n\n` +
-        `*Tente usar um termo de busca diferente ou verifique a grafia.*` +
+        `*Tente usar um termo de busca diferente ou verifique a grafia.*\n\n` +
+        INACTIVE_USER_HINT + (active === false ? '' : TRY_INACTIVE_HINT) +
         fallbackNote + truncatedNote
       );
     }

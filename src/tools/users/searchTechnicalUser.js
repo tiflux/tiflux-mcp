@@ -67,6 +67,12 @@ function formatRich(users) {
   return text;
 }
 
+// #105103: dica depois da linha "Nenhum atendente tecnico encontrado" (contrato com o Prisma, que
+// casa essa linha e injeta o mesmo contorno). A linha em si nao muda.
+const INACTIVE_ATTENDANT_HINT =
+  'Atendente inativo não aparece nesta busca, mas continua responsável pelos tickets dele. ' +
+  'Para achar os tickets de quem saiu, use list_tickets com filter_by="open" e group_by="responsible" e procure o nome na lista.';
+
 async function execute(args, { api, verbosity }) {
   const { name, email, desk_id, client_id, limit, offset } = args;
   const v = verbosity || 'rich';
@@ -106,7 +112,8 @@ async function execute(args, { api, verbosity }) {
       return textResponse(
         `**Nenhum atendente tecnico encontrado**\n\n` +
         (filterDesc ? `Filtros: ${filterDesc}\n\n` : '') +
-        `*Tente usar um termo de busca diferente ou verifique a grafia.*`
+        `*Tente usar um termo de busca diferente ou verifique a grafia.*\n\n` +
+        INACTIVE_ATTENDANT_HINT
       );
     }
 
@@ -120,4 +127,4 @@ async function execute(args, { api, verbosity }) {
   }
 }
 
-module.exports = { name: schema.name, schema, execute: withValidationResponse('Erro ao buscar atendentes técnicos', execute), format: formatRich };
+module.exports = { name: schema.name, schema, execute: withValidationResponse('Erro ao buscar atendentes técnicos', execute), format: formatRich, INACTIVE_ATTENDANT_HINT };
